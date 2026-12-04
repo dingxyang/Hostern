@@ -38,14 +38,18 @@ jobs:
           fi
         id: version
 
-      - uses: jdx/mise-action@v5
+      - uses: actions/setup-go@v7
         with:
+          go-version-file: go.mod
           cache: false
+
+      - name: Install MyGo
+        run: go install github.com/egoist/mygo/cmd/mygo@v0.10.0
 
       - name: Verify
         run: |
-          mise run test
-          mise run vet
+          go test ./...
+          mygo vet .
 
       - name: Build and sign update archives
         env:
@@ -55,7 +59,7 @@ jobs:
             echo "::error::Missing MYGO_UPDATER_PRIVATE_KEY"
             exit 1
           fi
-          mise run build -- -platform darwin/arm64,darwin/amd64
+          mygo build -platform darwin/arm64,darwin/amd64
 
       - name: Publish GitHub Release
         shell: bash
