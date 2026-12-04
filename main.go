@@ -1,0 +1,996 @@
+package main
+
+import (
+	"crypto/rand"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/sysenv"
+	"github.com/dingxyang/localterm/internal/terminal"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/ui"
+)
+
+type session struct {
+	entryID         string
+	name            string
+	kind            store.EntryKind
+	launchEntry     store.Entry
+	files           *fileSession
+	preview         *filePreview
+	term            *terminal.Terminal
+	rootPane        *paneNode
+	activePane      *paneNode
+	pinned          bool
+	tabColor        ui.Color
+	manualTitle     bool
+	hasBell         bool
+	hasNotification bool
+
+	searchOpen      bool
+	searchQuery     string
+	searchRegex     bool
+	searchMatches   []terminal.SearchMatch
+	searchCurrent   int
+	searchErr       string
+	lastSearchQuery string
+	lastSearchRegex bool
+}
+
+type editor struct {
+	fixedKind      bool
+	addToProjects  bool
+	entry          store.Entry
+	keepAliveInput string
+	projectBitmap  *ui.Bitmap
+	add            bool
+	open           bool
+	atRoot         bool
+	picking        bool
+	focusName      bool
+	error          string
+}
+
+type treeState struct {
+	storePath            string
+	storeError           error
+	savingEntries        bool
+	tree                 *store.Tree
+	search               string
+	selected             string
+	expanded             map[string]*bool
+	doublePress          string
+	projectIcons         map[string]*ui.Bitmap
+	projectIconDataCache map[string]string
+}
+
+func (t *treeState) ensure() *store.Tree {
+	if t.tree == nil {
+		t.tree, _ = store.NewTree(nil)
+	}
+	return t.tree
+}
+
+func (t *treeState) entries() []store.Entry {
+	if t.tree == nil {
+		return nil
+	}
+	return t.tree.Entries()
+}
+
+func (t *treeState) byID(id string) store.Entry {
+	if t.tree == nil {
+		return store.Entry{}
+	}
+	e, _ := t.tree.ByID(id)
+	return e
+}
+
+func (t *treeState) index(id string) int {
+	if t.tree == nil {
+		return -1
+	}
+	return t.tree.Index(id)
+}
+
+func (t *treeState) expansion(id string) *bool {
+	if t.expanded == nil {
+		t.expanded = make(map[string]*bool)
+	}
+	if t.expanded[id] == nil {
+		open := true
+		t.expanded[id] = &open
+	}
+	return t.expanded[id]
+}
+
+func (t *treeState) projectBitmap(e store.Entry) *ui.Bitmap {
+	if e.ProjectImage == "" {
+		if t.projectIcons != nil {
+			delete(t.projectIcons, e.ID)
+		}
+		if t.projectIconDataCache != nil {
+			delete(t.projectIconDataCache, e.ID)
+		}
+		return nil
+	}
+	if t.projectIconDataCache != nil && t.projectIconDataCache[e.ID] == e.ProjectImage {
+		return t.projectIcons[e.ID]
+	}
+	bmp := storedProjectIcon(e.ProjectImage)
+	if t.projectIcons == nil {
+		t.projectIcons = make(map[string]*ui.Bitmap)
+	}
+	if t.projectIconDataCache == nil {
+		t.projectIconDataCache = make(map[string]string)
+	}
+	t.projectIcons[e.ID] = bmp
+	t.projectIconDataCache[e.ID] = e.ProjectImage
+	return bmp
+}
+
+type workspaceState struct {
+	tabs           []*session
+	active         *session
+	focusTab       bool
+	wasModalOpen   bool
+	terminalErrors []string
+	sidebar        float32
+	sidebarHidden  bool
+	minimalView    bool
+	projectView    bool
+	projectID      string
+	openOnStart    bool
+	consoleTheme   *terminal.Theme
+	windowFocused  bool
+	windowClosing  bool
+}
+
+type settingsState struct {
+	path                 string
+	statePath            string
+	prefs                store.Preferences
+	state                store.AppState
+	draft                store.Preferences
+	err                  string
+	open                 bool
+	tab                  int
+	recordingShortcut    int
+	search               string
+	fonts                []string
+	uiFonts              []string
+	fontsLoaded          bool
+	fontsLoading         bool
+	ghosttyThemes        []string
+	ghosttyThemesLoaded  bool
+	ghosttyThemesLoading bool
+}
+
+type modalState struct {
+	editor           *editor
+	confirm          bool
+	deleteID         string
+	confirmCloseTab  *session
+	confirmCloseOpen bool
+	confirmQuit      bool
+	tabTitle         *tabTitleForm
+	tabColorPicker   *tabColorPicker
+	quickCommandForm *quickCommandForm
+	palette          paletteState
+	sshImport        *sshImportForm
+	sshPaste         *sshPastePreview
+}
+
+type probeCache struct {
+	sshIdentities        []string
+	sshIdentitiesHome    string
+	sshIdentitiesLoaded  bool
+	sshIdentitiesLoading bool
+	agentPaths           map[string]string
+	agentProbeKey        string
+	agentsProbed         bool
+	agentsProbing        bool
+	useExtendedAgentPATH bool
+	gitBranches          map[string]string
+	gitProbing           map[string]bool
+}
+
+type persistenceState struct {
+	entriesSaver *store.AsyncSaver
+	prefsSaver   *store.AsyncSaver
+	stateSaver   *store.AsyncSaver
+}
+
+type localTerm struct {
+	tree      treeState
+	workspace workspaceState
+	settings  settingsState
+	modals    modalState
+	probes    probeCache
+	savers    persistenceState
+	updates   updateState
+	win       *mygo.Window
+	update    func(func())
+}
+
+func main() {
+	if !mygo.App.RequestSingleInstanceLock() {
+		return
+	}
+	mygo.App.WhenReady(func() {
+		app := &localTerm{
+			tree:      treeState{expanded: make(map[string]*bool)},
+			workspace: workspaceState{sidebar: 270},
+			probes:    probeCache{useExtendedAgentPATH: true},
+		}
+		dir, err := mygo.App.Path(mygo.PathAppData)
+		if err == nil {
+			// MyGo normally bases the data directory on the bundle name.
+			dataName := "LocalTerm"
+			if mygo.App.Name() == "Hostern Dev" {
+				dataName += " Dev"
+			}
+			dir = filepath.Join(dir, dataName)
+			err = os.MkdirAll(dir, 0o755)
+			if err == nil {
+				mygo.App.SetPath(mygo.PathUserData, dir)
+			}
+		}
+		if err == nil {
+			app.tree.storePath = filepath.Join(dir, "connections.json")
+			app.tree.tree, err = store.LoadTree(app.tree.storePath)
+			app.settings.path = filepath.Join(dir, "settings.json")
+			app.settings.statePath = filepath.Join(dir, "state.json")
+			var settingsErr error
+			app.settings.prefs, settingsErr = store.LoadPreferences(app.settings.path, defaultInterfaceSizeString())
+			if settingsErr != nil {
+				app.settings.err = settingsErr.Error()
+			}
+			appState, migrated, stateErr := store.LoadAppState(app.settings.statePath, app.settings.path)
+			if stateErr == nil {
+				app.settings.state = appState
+				if migrated {
+					_ = store.SaveAppState(app.settings.statePath, appState)
+				}
+			}
+			app.initSavers()
+		}
+		if app.settings.state.SidebarWidth > 0 {
+			app.workspace.sidebar = app.settings.state.SidebarWidth
+		}
+		app.workspace.sidebarHidden = app.settings.state.SidebarHidden
+		app.workspace.projectView = app.settings.state.ProjectView
+		app.workspace.projectID = app.settings.state.ProjectID
+
+		mygo.App.SetLocale(app.settings.prefs.Language)
+		app.installAppMenu()
+		app.tree.storeError = err
+		app.restoreConnectionSelection()
+		app.restoreViewMode()
+		mygo.Theme.SetSource(mygo.ThemeSource(store.NormalizeAppearance(app.settings.prefs.Appearance)))
+		app.win = mygo.NewWindow(mygo.WindowOptions{
+			Title: "Hostern", Width: 1080, Height: 680,
+			MinWidth: 720, MinHeight: 530,
+			StateKey:      "main",
+			TitleBarStyle: mygo.TitleBarHidden,
+			Content:       ui.View(app.view),
+		})
+		app.update = app.win.Update
+		app.initUpdates()
+		app.workspace.windowFocused = true
+		app.workspace.openOnStart = true
+		app.win.Invalidate()
+		app.win.OnFocus(func() {
+			app.update(func() {
+				app.workspace.windowFocused = true
+				if s := app.workspace.active; s != nil {
+					s.hasBell = false
+					s.hasNotification = false
+					if !app.hasOpenModal() {
+						app.focusActiveTerminal()
+					}
+				}
+			})
+		})
+		app.win.OnBlur(func() {
+			app.update(func() {
+				app.workspace.windowFocused = false
+			})
+		})
+		app.win.OnClose(func(e *mygo.CloseEvent) {
+			if app.workspace.windowClosing {
+				return
+			}
+			if app.settings.prefs.ConfirmCloseActive && app.hasAnyRunningSession() {
+				e.PreventDefault()
+				app.update(func() {
+					app.modals.confirmQuit = true
+				})
+			}
+		})
+		app.win.OnClosed(app.closeSessions)
+		mygo.App.OnQuit(app.closeSessions)
+		mygo.App.OnSecondInstance(func([]string, string) { app.win.Focus() })
+
+		// Warm font catalog and CLI probes asynchronously off the UI thread.
+		app.ensureFontOptions()
+		app.ensureAgentProbes()
+	})
+	mygo.Use(native.Plugin)
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func defaultInterfaceSizeString() string {
+	return strconv.Itoa(int(defaultInterfaceSize))
+}
+
+func (a *localTerm) initSavers() {
+	if a.tree.storePath != "" && a.savers.entriesSaver == nil {
+		a.savers.entriesSaver = store.NewAsyncSaver(a.tree.storePath, 120*time.Millisecond, func(err error) {
+			log.Printf("save entries: %v", err)
+		})
+	}
+	if a.settings.path != "" && a.savers.prefsSaver == nil {
+		a.savers.prefsSaver = store.NewAsyncSaver(a.settings.path, 50*time.Millisecond, func(err error) {
+			log.Printf("save preferences: %v", err)
+		})
+	}
+	if a.settings.statePath != "" && a.savers.stateSaver == nil {
+		a.savers.stateSaver = store.NewAsyncSaver(a.settings.statePath, 150*time.Millisecond, func(err error) {
+			log.Printf("save app state: %v", err)
+		})
+	}
+}
+
+func (a *localTerm) ensureEntriesSaver() *store.AsyncSaver {
+	if a.tree.storePath == "" {
+		return nil
+	}
+	if a.savers.entriesSaver == nil {
+		a.savers.entriesSaver = store.NewAsyncSaver(a.tree.storePath, 120*time.Millisecond, func(err error) {
+			log.Printf("save entries: %v", err)
+		})
+	} else {
+		a.savers.entriesSaver.SetPath(a.tree.storePath)
+	}
+	return a.savers.entriesSaver
+}
+
+func (a *localTerm) ensurePrefsSaver() *store.AsyncSaver {
+	if a.settings.path == "" {
+		return nil
+	}
+	if a.savers.prefsSaver == nil {
+		a.savers.prefsSaver = store.NewAsyncSaver(a.settings.path, 50*time.Millisecond, func(err error) {
+			log.Printf("save preferences: %v", err)
+		})
+	} else {
+		a.savers.prefsSaver.SetPath(a.settings.path)
+	}
+	return a.savers.prefsSaver
+}
+
+func (a *localTerm) ensureStateSaver() *store.AsyncSaver {
+	if a.settings.statePath == "" {
+		return nil
+	}
+	if a.savers.stateSaver == nil {
+		a.savers.stateSaver = store.NewAsyncSaver(a.settings.statePath, 150*time.Millisecond, func(err error) {
+			log.Printf("save app state: %v", err)
+		})
+	} else {
+		a.savers.stateSaver.SetPath(a.settings.statePath)
+	}
+	return a.savers.stateSaver
+}
+
+func (a *localTerm) flushPersistence() error {
+	var firstErr error
+	for _, saver := range []*store.AsyncSaver{a.savers.entriesSaver, a.savers.prefsSaver, a.savers.stateSaver} {
+		if saver != nil {
+			if err := saver.Flush(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func (a *localTerm) saveAppStateAsync(c *ui.Context, next store.AppState) {
+	a.settings.state = next
+	saver := a.ensureStateSaver()
+	if saver == nil {
+		return
+	}
+	snapshot := next.Clone()
+	if a.win != nil {
+		saver.Schedule(snapshot)
+		return
+	}
+	if err := saver.SaveNow(snapshot); err != nil && c != nil {
+		c.Toast(a.tr("无法保存应用状态：", "Could not save application state: ") + a.formatError(err))
+	}
+}
+
+func (a *localTerm) selectedEntry() store.Entry {
+	return a.tree.byID(a.tree.selected)
+}
+
+func (a *localTerm) restoreConnectionSelection() {
+	e := a.tree.byID(a.settings.state.SelectedConnection)
+	a.tree.selected = e.ID
+	for parent := e.Parent; parent != ""; parent = a.tree.byID(parent).Parent {
+		*a.tree.expansion(parent) = true
+	}
+}
+
+func (a *localTerm) selectConnection(c *ui.Context, id string) {
+	a.tree.selected = id
+	if a.settings.statePath == "" || a.settings.state.SelectedConnection == id {
+		return
+	}
+	next := a.settings.state.Clone()
+	next.SelectedConnection = id
+	a.saveAppStateAsync(c, next)
+}
+
+func (a *localTerm) entryByID(id string) store.Entry {
+	return a.tree.byID(id)
+}
+
+func (a *localTerm) editEntry(id string) {
+	open := func() {
+		if e := a.tree.byID(id); e.ID != "" {
+			keepAlive := ""
+			if e.ServerAliveInterval > 0 {
+				keepAlive = strconv.Itoa(e.ServerAliveInterval)
+			}
+			a.modals.editor = &editor{
+				entry:          e,
+				keepAliveInput: keepAlive,
+				projectBitmap:  a.tree.projectBitmap(e),
+				open:           true,
+			}
+			if e.Kind == store.Host {
+				a.ensureSSHIdentities()
+			}
+		}
+	}
+	// Open the modal in a window update after the native menu event.
+	if a.update != nil {
+		a.update(open)
+		return
+	}
+	open()
+}
+
+// runTask does blocking work off the UI thread, then publishes the result
+// on the window's thread. Standalone views have no window dispatcher.
+func (a *localTerm) runTask(work func() func()) {
+	if a.update == nil {
+		work()()
+		return
+	}
+	update := a.update
+	go func() { update(work()) }()
+}
+
+func (a *localTerm) setEntries(entries []store.Entry) error {
+	if a.tree.storeError != nil {
+		return a.tree.storeError
+	}
+	nextTree, err := store.NewTree(entries)
+	if err != nil {
+		return err
+	}
+	if saver := a.ensureEntriesSaver(); saver != nil {
+		if err := saver.SaveNow(nextTree.Entries()); err != nil {
+			return err
+		}
+	}
+	a.tree.tree = nextTree
+	return nil
+}
+
+func (a *localTerm) saveEntriesAsync(nextTree *store.Tree) error {
+	if a.tree.storeError != nil {
+		return a.tree.storeError
+	}
+	saver := a.ensureEntriesSaver()
+	if saver != nil {
+		if a.win != nil {
+			saver.Schedule(nextTree.Entries())
+		} else if err := saver.SaveNow(nextTree.Entries()); err != nil {
+			return err
+		}
+	}
+	a.tree.tree = nextTree
+	return nil
+}
+
+func (a *localTerm) expansion(id string) *bool {
+	return a.tree.expansion(id)
+}
+
+func (a *localTerm) addEntry() {
+	a.newEntry(store.Category, a.selectedEntry(), false)
+}
+
+func (a *localTerm) newEntry(kind store.EntryKind, target store.Entry, fixedKind bool) {
+	parent := target.Parent
+	if target.Kind == store.Category {
+		parent = target.ID
+	}
+	a.modals.editor = &editor{entry: store.Entry{Kind: kind, Parent: parent}, add: true, open: true, fixedKind: fixedKind}
+	if kind == store.Host {
+		a.ensureSSHIdentities()
+	}
+}
+
+func (a *localTerm) pickDirectory(form *editor) {
+	form.picking = true
+	title := a.tr("选择本地工作目录", "Choose a local directory")
+	// Let AppKit choose the starting location. MyGo probes DefaultPath
+	// on the main thread, which can stall when it points to a slow volume.
+	a.runTask(func() func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: a.win, Title: title, Directory: true,
+		})
+		return func() {
+			form.picking = false
+			if err != nil {
+				form.error = a.tr("无法打开目录选择器：", "Could not open the directory picker: ") + a.formatError(err)
+			} else if len(paths) > 0 {
+				form.entry.Path, form.error = paths[0], ""
+				if form.entry.Name == "" {
+					form.entry.Name = filepath.Base(paths[0])
+				}
+			}
+		}
+	})
+}
+
+func (a *localTerm) saveEditor(form *editor) {
+	if a.tree.savingEntries {
+		return
+	}
+	if a.tree.storeError != nil {
+		form.error = a.tr("无法保存连接树：", "Could not save connections: ") + a.formatError(a.tree.storeError)
+		return
+	}
+	a.tree.savingEntries, form.error = true, ""
+	next, draft := a.tree.entries(), form.entry
+	keepAliveRaw := form.keepAliveInput
+	add, atRoot, path := form.add, form.atRoot, a.tree.storePath
+	saver := a.ensureEntriesSaver()
+	a.runTask(func() func() {
+		if draft.Kind == store.Host {
+			trimmed := strings.TrimSpace(keepAliveRaw)
+			if trimmed == "" {
+				draft.ServerAliveInterval = 0
+			} else {
+				sec, parseErr := strconv.Atoi(trimmed)
+				if parseErr != nil || sec < 0 || sec > 86400 {
+					return func() {
+						a.tree.savingEntries = false
+						form.error = a.formatError(&store.ValidationError{Code: store.ErrSSHKeepAliveInvalid, Field: "serverAliveInterval"})
+					}
+				}
+				draft.ServerAliveInterval = sec
+			}
+		}
+		e, err := draft.Validated()
+		if err != nil {
+			return func() {
+				a.tree.savingEntries, form.error = false, a.formatError(err)
+			}
+		}
+		if add {
+			e.ID = rand.Text()
+			if atRoot {
+				e.Parent = ""
+			}
+		}
+		nextTree, treeErr := store.NewTree(next)
+		if treeErr == nil {
+			treeErr = nextTree.Upsert(e)
+		}
+		if treeErr != nil {
+			return func() {
+				a.tree.savingEntries, form.error = false, a.formatError(treeErr)
+			}
+		}
+		var saveErr error
+		if saver != nil {
+			saveErr = saver.SaveNow(nextTree.Entries())
+		} else if path != "" {
+			saveErr = store.SaveEntries(path, nextTree.Entries())
+		}
+		return func() {
+			a.tree.savingEntries = false
+			if saveErr != nil {
+				form.error = a.tr("无法保存连接树：", "Could not save connections: ") + a.formatError(saveErr)
+				return
+			}
+			a.tree.tree = nextTree
+			a.tree.projectBitmap(e)
+			if e.Parent != "" && add {
+				*a.expansion(e.Parent) = true
+			}
+			a.tree.selected, form.open = e.ID, false
+			if form.addToProjects && a.workspace.projectView {
+				a.openProject(e)
+			}
+		}
+	})
+}
+
+func (a *localTerm) deleteEntry(id string) error {
+	if a.tree.savingEntries {
+		return &store.ValidationError{Code: store.ErrSavingEntries}
+	}
+	if a.tree.storeError != nil {
+		return a.tree.storeError
+	}
+	nextTree, err := store.NewTree(a.tree.entries())
+	if err != nil {
+		return err
+	}
+	nextTree.Remove(id)
+	if saver := a.ensureEntriesSaver(); saver != nil {
+		if err := saver.SaveNow(nextTree.Entries()); err != nil {
+			return err
+		}
+	}
+	a.tree.tree = nextTree
+	for expID := range a.tree.expanded {
+		if a.tree.byID(expID).ID == "" {
+			delete(a.tree.expanded, expID)
+		}
+	}
+	a.tree.selected = ""
+	a.syncProject()
+	return nil
+}
+
+func newTerminal(e store.Entry, font terminal.Font, theme *terminal.Theme) (*terminal.Terminal, error) {
+	e, err := e.Validated()
+	if err != nil {
+		return nil, err
+	}
+	options := terminal.Options{Theme: theme, Dir: e.Path, Font: font}
+	if e.Kind == store.Host {
+		options.Command = e.SSHCommand()
+	} else {
+		options.StartupCommand = e.StartupCommand
+	}
+	return terminal.New(options)
+}
+
+func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, font terminal.Font, theme *terminal.Theme) (*terminal.Terminal, error) {
+	e, err := e.Validated()
+	if err != nil {
+		return nil, err
+	}
+	prefs := a.settings.prefs
+	var termRef *terminal.Terminal
+	options := terminal.Options{
+		ShellIntegration: e.Kind == store.Local,
+		Theme:            theme,
+		Dir:              e.Path,
+		Font:             font,
+		Cursor:           terminalCursorStyleFor(prefs),
+		NoBlink:          prefs.NoCursorBlink,
+		Scrollback:       terminalScrollbackBytesFor(prefs),
+		OptionAsAlt:      prefs.OptionAsAlt,
+		OnTitle: func(title string) {
+			if title == "" || s == nil {
+				return
+			}
+			apply := func() {
+				if a.settings.prefs.AutoTitle && !s.manualTitle && (node == nil || s.activePane == node) {
+					s.name = title
+				}
+			}
+			if a.update != nil {
+				a.update(apply)
+			} else {
+				apply()
+			}
+		},
+		OnBell: func() {
+			a.notifyTerminalEvent(s, "", "", true)
+		},
+		OnNotify: func(title, body string) {
+			a.notifyTerminalEvent(s, title, body, false)
+		},
+		OpenLink: func(link string) bool {
+			cwd := e.Path
+			if termRef != nil {
+				if pd := termRef.ProcessDir(); pd != "" {
+					cwd = pd
+				} else if d := termRef.Dir(); d != "" {
+					cwd = d
+				}
+			}
+			target, line, col, isLocal := terminal.ResolveLink(link, cwd)
+			if !isLocal {
+				return false
+			}
+			return sysenv.OpenLocalPath(target, line, col) == nil
+		},
+	}
+	if e.Kind == store.Host {
+		options.Command = e.SSHCommand()
+		options.OnPaste = func(text string) bool {
+			return a.previewSSHPaste(s, node, termRef, e, text)
+		}
+	} else {
+		options.StartupCommand = e.StartupCommand
+	}
+	termRef, err = terminal.New(options)
+	return termRef, err
+}
+
+func (a *localTerm) activate(s *session) {
+	a.workspace.active = s
+	if s != nil {
+		s.hasBell = false
+		s.hasNotification = false
+		a.focusActiveTerminal()
+	} else {
+		a.workspace.focusTab = false
+	}
+	if a.workspace.projectView && s != nil {
+		a.workspace.projectID = a.sessionProject(s)
+	}
+}
+
+func (a *localTerm) closeTab(s *session) {
+	i := slices.Index(a.workspace.tabs, s)
+	if i < 0 {
+		return
+	}
+	if a.modals.tabTitle != nil && a.modals.tabTitle.session == s {
+		a.modals.tabTitle = nil
+	}
+	if a.modals.tabColorPicker != nil && a.modals.tabColorPicker.session == s {
+		a.modals.tabColorPicker = nil
+	}
+	a.workspace.tabs = slices.Delete(a.workspace.tabs, i, i+1)
+	if a.workspace.active == s {
+		if s.preview != nil && slices.Contains(a.workspace.tabs, s.preview.source) {
+			a.activate(s.preview.source)
+		} else if a.workspace.projectView {
+			a.activate(a.projectSession(a.workspace.projectID))
+		} else if len(a.workspace.tabs) == 0 {
+			a.activate(nil)
+		} else {
+			a.activate(a.workspace.tabs[min(i, len(a.workspace.tabs)-1)])
+		}
+	}
+	s.close()
+}
+
+func (a *localTerm) closeSessions() {
+	if err := a.flushPersistence(); err != nil {
+		log.Printf("flush persistence: %v", err)
+	}
+	for _, tab := range a.workspace.tabs {
+		tab.close()
+	}
+	a.workspace.tabs, a.workspace.active = nil, nil
+}
+
+func (s *session) close() {
+	if s.preview != nil {
+		s.preview.cancel()
+		s.preview = nil
+	}
+	if s.files != nil {
+		if s.files.cancel != nil {
+			s.files.cancel()
+		}
+		defer s.files.removeSocketDir()
+	}
+	closed := make(map[*terminal.Terminal]bool)
+	for _, term := range s.allTerminals() {
+		if term == nil || closed[term] {
+			continue
+		}
+		closed[term] = true
+		if err := term.Close(); err != nil {
+			log.Printf("关闭终端 %q：%v", s.name, err)
+		}
+	}
+	s.term = nil
+	s.rootPane = nil
+	s.activePane = nil
+}
+
+func (a *localTerm) launch(e store.Entry) {
+	a.launchSession(e, nil)
+}
+
+func (a *localTerm) launchSession(e store.Entry, files *fileSession) {
+	font := terminalFontFor(a.settings.prefs)
+	theme := a.workspace.consoleTheme
+	if theme == nil {
+		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
+	}
+	name := e.Name
+	if files != nil {
+		name = "SFTP · " + name
+	}
+	rootLeaf := newLeafPane(e, nil)
+	s := &session{
+		entryID:     e.ID,
+		name:        name,
+		kind:        e.Kind,
+		launchEntry: e,
+		files:       files,
+		rootPane:    rootLeaf,
+		activePane:  rootLeaf,
+	}
+	a.workspace.tabs = append(a.workspace.tabs, s)
+	a.activate(s)
+	if e.ID != "" {
+		a.recordRecentConnection(e.ID)
+	}
+	a.runTask(func() func() {
+		var term *terminal.Terminal
+		var err error
+		if files == nil {
+			term, err = a.newTerminalFor(e, s, rootLeaf, font, theme)
+		} else {
+			term, err = terminal.New(terminal.Options{Theme: theme, Font: font, Command: e.SFTPMasterCommand(files.socket)})
+		}
+		return func() {
+			s.term = term
+			rootLeaf.term = term
+			if !slices.Contains(a.workspace.tabs, s) {
+				s.close()
+				return
+			}
+			if err != nil {
+				a.closeTab(s)
+				a.workspace.terminalErrors = append(a.workspace.terminalErrors,
+					fmt.Sprintf(a.tr("无法打开 %s：%s", "Could not open %s: %s"), name, a.formatError(err)))
+				return
+			}
+			a.applyTerminalPrefsTo(term, a.settings.prefs)
+			if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != theme {
+				term.SetTheme(a.workspace.consoleTheme, nil)
+			}
+			if files != nil {
+				a.connectFiles(s, e.Host)
+			} else if a.workspace.active == s && !a.hasOpenModal() {
+				a.focusActiveTerminal()
+			}
+		}
+	})
+}
+
+const (
+	viewModeSidebar  = "sidebar"
+	viewModeProjects = "projects"
+	viewModeMinimal  = "minimal"
+)
+
+func (a *localTerm) restoreViewMode() {
+	switch a.settings.prefs.ViewMode {
+	case viewModeProjects:
+		a.workspace.projectView = true
+		a.workspace.minimalView = false
+		a.syncProject()
+	case viewModeMinimal:
+		a.workspace.minimalView = true
+		a.workspace.projectView = false
+	case viewModeSidebar:
+		a.workspace.projectView = false
+		a.workspace.minimalView = false
+	}
+}
+
+func (a *localTerm) saveViewMode(mode string) {
+	if a.settings.path == "" || a.settings.prefs.ViewMode == mode {
+		return
+	}
+	next := a.settings.prefs
+	next.ViewMode = mode
+	if err := a.savePreferencesNow(next); err != nil {
+		return
+	}
+	a.settings.prefs = next
+}
+
+func (a *localTerm) openLocal(c *ui.Context) {
+	e := a.selectedEntry()
+	if !a.workspace.projectView && !a.workspace.minimalView && e.Kind == store.Local && store.CheckDirectory(e.Path) == nil {
+		e.StartupCommand = ""
+		a.launch(e)
+		return
+	}
+	dir, err := os.UserHomeDir()
+	if err != nil {
+		c.Toast(a.tr("无法获取用户主目录：", "Could not find your home directory: ") + a.formatError(err))
+		return
+	}
+	a.launch(store.Entry{Kind: store.Local, Name: a.tr("本地终端", "Local terminal"), Path: dir})
+}
+
+func (a *localTerm) toggleSidebar() {
+	if a.workspace.projectView {
+		a.workspace.sidebarHidden = false
+		a.toggleProjects()
+		return
+	}
+	if a.workspace.minimalView {
+		a.toggleMinimal()
+		return
+	}
+	a.workspace.sidebarHidden = !a.workspace.sidebarHidden
+	a.workspace.focusTab = a.workspace.active != nil
+	a.persistWorkspaceView()
+}
+
+func (a *localTerm) ensureSSHIdentities() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	if a.probes.sshIdentitiesLoaded && a.probes.sshIdentitiesHome == home {
+		return
+	}
+	if a.probes.sshIdentitiesLoading && a.probes.sshIdentitiesHome == home {
+		return
+	}
+	a.probes.sshIdentitiesLoading = true
+	a.probes.sshIdentitiesHome = home
+	a.runTask(func() func() {
+		names := sysenv.SSHIdentityNamesForHome(home)
+		return func() {
+			a.probes.sshIdentitiesLoading = false
+			a.probes.sshIdentitiesLoaded = true
+			a.probes.sshIdentitiesHome = home
+			a.probes.sshIdentities = names
+		}
+	})
+}
+
+func (a *localTerm) persistWorkspaceView() {
+	if a.settings.statePath != "" {
+		next := a.settings.state.Clone()
+		next.SidebarWidth = a.workspace.sidebar
+		next.SidebarHidden = a.workspace.sidebarHidden
+		next.ProjectView = a.workspace.projectView
+		next.ProjectID = a.workspace.projectID
+		a.saveAppStateAsync(nil, next)
+	}
+}
+
+func (a *localTerm) toggleMinimal() {
+	a.workspace.minimalView = !a.workspace.minimalView
+	if a.workspace.minimalView {
+		a.workspace.projectView = false
+		if a.workspace.active == nil && len(a.workspace.tabs) > 0 {
+			a.activate(a.workspace.tabs[len(a.workspace.tabs)-1])
+		}
+		a.saveViewMode(viewModeMinimal)
+	} else {
+		a.workspace.sidebarHidden = false
+		a.saveViewMode(viewModeSidebar)
+	}
+	a.workspace.focusTab = a.workspace.active != nil
+	a.persistWorkspaceView()
+}

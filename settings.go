@@ -1,0 +1,677 @@
+package main
+
+import (
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/sysenv"
+	"github.com/dingxyang/localterm/internal/terminal"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *localTerm) settingsToolbar(c *ui.Context) {
+	bar := c.TitleBar()
+	ui.Row(c).Height(max(bar.Height, 32)).Shrink(0).AlignItems(ui.Center).
+		Padding(0, bar.Right+8, 0, bar.Left+8).Background(c.Theme().Background).DragWindow().Children(func() {
+		label := a.tr("返回", "Back")
+		button := ui.ButtonBase(c).Height(26).PaddingX(6).Gap(4).Center().Radius(5).
+			Label(label).OnClick(a.closeSettings)
+		if button.Hovered() {
+			button.Background(c.Theme().SurfaceHover)
+		}
+		button.Children(func() {
+			ui.Text(c, "←").FontSize(interfaceTextSize(c, 15)).TextColor(c.Theme().TextMuted)
+			ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).TextColor(c.Theme().TextMuted)
+		})
+	})
+}
+
+const (
+	settingsAppearanceTab = iota
+	settingsShortcutsTab
+	settingsAgentsTab
+	settingsQuickCommandsTab
+	settingsThemeTab
+	settingsUpdatesTab
+)
+
+var defaultInterfaceSize = ui.LightTheme().FontSize
+
+func (a *localTerm) buildFontOptions(system []string) {
+	fonts := append(slices.Clone(system), "Menlo", "Monaco", "SF Mono", "Courier New")
+	if f := strings.TrimSpace(a.settings.draft.Font); f != "" {
+		fonts = append(fonts, f)
+	}
+	if u := strings.TrimSpace(a.settings.draft.UIFont); u != "" && u != store.SystemUIFont {
+		fonts = append(fonts, u)
+	}
+	slices.Sort(fonts)
+	a.settings.fonts = slices.Compact(fonts)
+	a.settings.uiFonts = append([]string{store.SystemUIFont}, a.settings.fonts...)
+}
+
+func (a *localTerm) ensureFontOptions() {
+	if len(a.settings.fonts) == 0 {
+		a.buildFontOptions(nil)
+	}
+	if a.settings.fontsLoaded || a.settings.fontsLoading {
+		return
+	}
+	a.settings.fontsLoading = true
+	a.runTask(func() func() {
+		system := sysenv.LoadSystemFontsCached()
+		return func() {
+			a.settings.fontsLoading = false
+			a.settings.fontsLoaded = true
+			a.buildFontOptions(system)
+		}
+	})
+}
+
+func terminalFontFor(p store.Preferences) terminal.Font {
+	p = p.WithDefaults(defaultInterfaceSizeString())
+	size, _ := strconv.Atoi(p.Size)
+	lh, err := strconv.ParseFloat(p.LineHeight, 32)
+	if err != nil || lh <= 0 {
+		lh = 1.0
+	}
+	features := []string{"-calt", "-liga"}
+	if p.Ligatures {
+		features = []string{"+calt", "+liga"}
+	}
+	return terminal.Font{
+		Family:     p.Font,
+		Size:       float32(size),
+		Weight:     fontWeight(p.TerminalBold),
+		LineHeight: float32(lh),
+		Features:   features,
+	}
+}
+
+func terminalCursorStyleFor(p store.Preferences) terminal.CursorStyle {
+	switch store.NormalizeCursorStyle(p.CursorStyle) {
+	case "bar":
+		return terminal.CursorBar
+	case "underline":
+		return terminal.CursorUnderline
+	default:
+		return terminal.CursorBlock
+	}
+}
+
+func terminalScrollbackBytesFor(p store.Preferences) int {
+	p = p.WithDefaults(defaultInterfaceSizeString())
+	mb, err := strconv.Atoi(p.Scrollback)
+	if err != nil || mb <= 0 {
+		mb = 10
+	}
+	return mb << 20
+}
+
+func (a *localTerm) applyTerminalPrefsTo(term *terminal.Terminal, p store.Preferences) {
+	if term == nil {
+		return
+	}
+	term.SetFont(terminalFontFor(p))
+	term.SetCursor(terminalCursorStyleFor(p), !p.NoCursorBlink)
+	term.SetScrollback(terminalScrollbackBytesFor(p))
+	term.SetOptionAsAlt(p.OptionAsAlt)
+}
+
+func (a *localTerm) ensureGhosttyThemes() {
+	if a.settings.ghosttyThemesLoaded || a.settings.ghosttyThemesLoading {
+		return
+	}
+	a.settings.ghosttyThemesLoading = true
+	a.runTask(func() func() {
+		names := terminal.GhosttyThemes()
+		return func() {
+			a.settings.ghosttyThemesLoading = false
+			a.settings.ghosttyThemesLoaded = true
+			a.settings.ghosttyThemes = names
+		}
+	})
+}
+
+func (a *localTerm) openSettings() {
+	a.settings.draft = a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
+	a.settings.search = ""
+	a.settings.err = ""
+	a.settings.open, a.settings.tab, a.settings.recordingShortcut = true, settingsAppearanceTab, 0
+	a.ensureFontOptions()
+	a.syncUpdateState()
+}
+
+func (a *localTerm) savePreferencesNow(next store.Preferences) error {
+	if saver := a.ensurePrefsSaver(); saver != nil {
+		return saver.SaveNow(next)
+	}
+	return store.SavePreferences(a.settings.path, next)
+}
+
+func (a *localTerm) saveSettings() {
+	if a.settings.path == "" {
+		a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrSettingsUnavailable})
+		return
+	}
+	next := a.settings.draft.WithDefaults(defaultInterfaceSizeString())
+	next.ViewMode = a.settings.prefs.ViewMode
+	for i, chord := range next.Shortcuts {
+		if chord != "—" && slices.Contains(next.Shortcuts[:i], chord) {
+			a.settings.tab, a.settings.search = settingsShortcutsTab, ""
+			a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrDuplicateShortcut, Detail: chord})
+			return
+		}
+	}
+	// Validate agents and keep legacy AgentPaths / AgentArguments synced for codex/claude.
+	customPaths := maps.Clone(next.AgentPaths)
+	var cleanedAgents []store.AgentConfig
+	for _, ag := range next.Agents {
+		ag.Name = strings.TrimSpace(ag.Name)
+		ag.Command = strings.TrimSpace(ag.Command)
+		ag.CustomPath = strings.TrimSpace(ag.CustomPath)
+		ag.Arguments = strings.TrimSpace(ag.Arguments)
+		ag.Env = strings.TrimSpace(ag.Env)
+		if ag.Name == "" && ag.Command == "" {
+			continue
+		}
+		if ag.Arguments != "" && !store.ValidSingleLine(ag.Arguments) {
+			a.settings.tab, a.settings.search = settingsAgentsTab, ""
+			a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrAgentArgsSingleLine, Detail: ag.Name})
+			return
+		}
+		if ag.CustomPath != "" && strings.ContainsFunc(ag.CustomPath, unicode.IsControl) {
+			a.settings.tab, a.settings.search = settingsAgentsTab, ""
+			a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrAgentArgsSingleLine, Detail: ag.Name})
+			return
+		}
+		if ag.Command == "codex" {
+			next.AgentArguments[0] = ag.Arguments
+		} else if ag.Command == "claude" {
+			next.AgentArguments[1] = ag.Arguments
+		}
+		if ag.CustomPath != "" && ag.Command != "" {
+			if customPaths == nil {
+				customPaths = make(map[string]string)
+			}
+			customPaths[ag.Command] = ag.CustomPath
+		} else if customPaths != nil && ag.Command != "" {
+			delete(customPaths, ag.Command)
+		}
+		cleanedAgents = append(cleanedAgents, ag)
+	}
+	next.Agents = cleanedAgents
+	if len(customPaths) == 0 {
+		next.AgentPaths = nil
+	} else {
+		next.AgentPaths = customPaths
+	}
+
+	// Validate quick commands edited in Settings.
+	var cleanedQC []store.QuickCommand
+	for _, qc := range next.QuickCommands {
+		qc.Name = strings.TrimSpace(qc.Name)
+		qc.Command = store.NormalizeQuickCommand(qc.Command)
+		if qc.Name == "" && strings.TrimSpace(qc.Command) == "" {
+			continue
+		}
+		if !store.ValidSingleLine(qc.Name) {
+			a.settings.tab, a.settings.search = settingsQuickCommandsTab, ""
+			a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrQuickCommandName})
+			return
+		}
+		if !store.ValidQuickCommand(qc.Command) {
+			a.settings.tab, a.settings.search = settingsQuickCommandsTab, ""
+			a.settings.err = a.formatError(&store.ValidationError{Code: store.ErrQuickCommandBody})
+			return
+		}
+		cleanedQC = append(cleanedQC, qc)
+	}
+	next.QuickCommands = cleanedQC
+
+	if err := a.savePreferencesNow(next); err != nil {
+		a.settings.err = a.tr("无法保存设置：", "Could not save settings: ") + a.formatError(err)
+		return
+	}
+	prevLang := a.settings.prefs.Language
+	a.settings.prefs = next
+	a.settings.err = ""
+	a.applyPrereleaseSetting(next.CheckPrereleases)
+	if prevLang != next.Language {
+		a.applyAppLocale(next.Language)
+	}
+	a.probes.agentsProbed = false
+	a.ensureAgentProbes()
+	a.closeSettings()
+	for _, s := range a.workspace.tabs {
+		for _, term := range s.allTerminals() {
+			a.applyTerminalPrefsTo(term, next)
+		}
+	}
+}
+
+func (a *localTerm) closeSettings() {
+	if a.win != nil && a.settings.draft.Appearance != store.NormalizeAppearance(a.settings.prefs.Appearance) {
+		mygo.Theme.SetSource(mygo.ThemeSource(store.NormalizeAppearance(a.settings.prefs.Appearance)))
+	}
+	a.settings.open = false
+	a.workspace.focusTab = a.workspace.active != nil
+}
+
+func (a *localTerm) settingsView(c *ui.Context) {
+	if a.settings.recordingShortcut == 0 && c.Shortcut(0, ui.KeyEscape) {
+		a.closeSettings()
+		return
+	}
+	pages := [...]struct {
+		title, subtitle, icon, keywords string
+		draw                            func(*ui.Context)
+	}{
+		settingsAppearanceTab: {
+			a.tr("外观", "Appearance"),
+			a.tr("自定义界面语言、启动行为、明暗模式与字体排版。", "Customize language, launch behavior, color mode, and typography."),
+			"◐",
+			"语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm",
+			a.settingsAppearance,
+		},
+		settingsShortcutsTab: {
+			a.tr("快捷键", "Shortcuts"),
+			a.tr("自定义或停用全局应用快捷键。", "Customize or disable global application shortcuts."),
+			"⌘",
+			"按键 键盘 录入 keyboard keys binding",
+			a.settingsShortcuts,
+		},
+		settingsAgentsTab: {
+			a.tr("Agent", "Agents"),
+			a.tr("为新建终端菜单中的 AI CLI 配置默认启动参数。", "Configure default launch arguments for AI CLIs in the new terminal menu."),
+			"›",
+			"codex claude 启动 参数 launch arguments 路径 环境变量 gemini path env",
+			a.settingsAgents,
+		},
+		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段和自动执行选项。", "Manage command snippets and automatic execution."), "⚡", "命令 片段 自动执行 主机 quick command snippet auto execute host", a.settingsQuickCommands},
+		settingsThemeTab: {
+			a.tr("主题", "Theme"),
+			a.tr("选择界面与终端的配色风格，保存前可实时预览。", "Choose a color palette for the interface and terminal with live preview."),
+			"◈",
+			"配色 海蓝 松林 color palette ocean forest ghostty 终端主题",
+			a.settingsTheme,
+		},
+		settingsUpdatesTab: {
+			a.tr("更新", "Updates"),
+			a.tr("通过 GitHub Releases 检查与管理应用自动更新。", "Check for updates and configure automatic updates via GitHub Releases."),
+			"↻",
+			"更新 版本 github release beta 预发布 检查 自动 重启 update version check automatic prerelease",
+			a.settingsUpdates,
+		},
+	}
+	theme := c.Theme()
+	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+		query := strings.ToLower(strings.TrimSpace(a.settings.search))
+		matches := func(title, keywords string) bool {
+			return strings.Contains(strings.ToLower(title+" "+keywords), query)
+		}
+		firstMatch := -1
+		ui.Column(c).Width(192).Shrink(0).Padding(16, 12).Gap(4).Background(theme.Background).Children(func() {
+			ui.Text(c, a.tr("系统设置", "Settings")).FontSize(interfaceTextSize(c, 13)).Bold().
+				TextColor(theme.TextMuted).Margin(0, 4, 8)
+			ui.TextInput(c, &a.settings.search).Label(a.tr("搜索设置", "Search settings")).
+				Placeholder(a.tr("搜索设置…", "Search settings…")).MinWidth(0).FillWidth()
+			ui.Box(c).Height(8)
+			for i, page := range pages {
+				if matches(page.title, page.keywords) {
+					firstMatch = i
+					break
+				}
+			}
+			if firstMatch >= 0 && !matches(pages[a.settings.tab].title, pages[a.settings.tab].keywords) {
+				a.settings.tab, a.settings.recordingShortcut = firstMatch, 0
+			}
+			for i, page := range pages {
+				if !matches(page.title, page.keywords) {
+					continue
+				}
+				selected := a.settings.tab == i
+				button := ui.ButtonBase(c.Key(i)).Height(34).FillWidth().PaddingX(10).
+					Justify(ui.Start).AlignItems(ui.Center).Gap(9).Radius(6).
+					Role(ui.RoleTab).Label(page.title).Selected(selected).Background(ui.Transparent).
+					OnClick(func() { a.settings.tab, a.settings.recordingShortcut = i, 0 })
+				iconColor := theme.TextMuted
+				labelColor := theme.Text
+				if selected {
+					button.Background(theme.Selection)
+					iconColor = theme.Accent
+					labelColor = theme.Text
+				} else if button.Hovered() {
+					button.Background(theme.SurfaceHover)
+				}
+				button.Children(func() {
+					ui.Text(c, page.icon).Width(18).FontSize(interfaceTextSize(c, 14)).TextColor(iconColor)
+					label := ui.Text(c, page.title).SingleLine().FontSize(interfaceTextSize(c, 13)).TextColor(labelColor)
+					if selected {
+						label.Bold()
+					}
+				})
+			}
+		})
+		ui.Box(c).Width(1).Shrink(0).Background(theme.Border)
+		ui.Column(c).Grow(1).MinWidth(0).Background(theme.Background).Children(func() {
+			ui.Row(c).Shrink(0).Padding(16, 24, 14).AlignItems(ui.Center).Gap(12).Background(a.workspace.consoleTheme.Background).Children(func() {
+				if firstMatch >= 0 {
+					page := pages[a.settings.tab]
+					ui.Box(c).Size(32, 32).Shrink(0).Center().Radius(8).
+						Background(theme.Selection).Children(func() {
+						ui.Text(c, page.icon).FontSize(interfaceTextSize(c, 16)).TextColor(theme.Accent)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, page.title).FontSize(interfaceTextSize(c, 17)).Bold()
+						ui.Text(c, page.subtitle).FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+					})
+				}
+			})
+			ui.Box(c).Height(1).Shrink(0).FillWidth().Background(theme.Border)
+			ui.Scroll(c).Grow(1).MinHeight(0).Background(a.workspace.consoleTheme.Background).Children(func() {
+				ui.Column(c.Key(a.settings.tab)).FillWidth().Padding(18, 24, 24).Gap(16).Children(func() {
+					if firstMatch < 0 {
+						ui.Column(c).FillWidth().Padding(32, 16).Center().Gap(6).Children(func() {
+							ui.Text(c, a.tr("没有匹配的设置。", "No matching settings.")).TextColor(theme.TextMuted)
+						})
+						return
+					}
+					pages[a.settings.tab].draw(c)
+				})
+			})
+			ui.Box(c).Height(1).Shrink(0).FillWidth().Background(theme.Border)
+			ui.Row(c).Height(54).Shrink(0).PaddingX(24).AlignItems(ui.Center).Gap(12).Background(theme.Background).Children(func() {
+				if a.settings.err != "" {
+					ui.Text(c, a.settings.err).FontSize(interfaceTextSize(c, 12)).TextColor(theme.Danger).Grow(1).MinWidth(0)
+				} else {
+					ui.Spacer(c)
+				}
+				ui.Button(c, a.tr("取消", "Cancel")).OnClick(a.closeSettings)
+				ui.PrimaryButton(c, a.tr("保存", "Save")).Disabled(a.settings.recordingShortcut != 0).OnClick(a.saveSettings)
+			})
+		})
+	})
+}
+
+func settingsSection(c *ui.Context, title string, body func()) {
+	theme := c.Theme()
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		if title != "" {
+			ui.Text(c, title).FontSize(interfaceTextSize(c, 12)).Bold().TextColor(theme.TextMuted).Margin(0, 2)
+		}
+		ui.Column(c).FillWidth().Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(body)
+	})
+}
+
+func settingsDivider(c *ui.Context) {
+	ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+}
+
+func settingsSegmented(c *ui.Context, body func()) {
+	theme := c.Theme()
+	ui.Row(c).Padding(2).Gap(2).Radius(7).Background(theme.Background).Border(1, theme.Border).AlignItems(ui.Center).Children(body)
+}
+
+func settingsSegmentButton(c *ui.Context, label string, selected bool, onClick func()) {
+	theme := c.Theme()
+	button := ui.ButtonBase(c).Height(26).PaddingX(10).Radius(5).Center().
+		Label(label).Selected(selected).Background(ui.Transparent).OnClick(onClick)
+	textColor := theme.TextMuted
+	if selected {
+		button.Background(theme.Surface).Border(1, theme.Border)
+		textColor = theme.Text
+	} else if button.Hovered() {
+		button.Background(theme.SurfaceHover)
+		textColor = theme.Text
+	}
+	button.Children(func() {
+		text := ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).TextColor(textColor)
+		if selected {
+			text.Bold()
+		}
+	})
+}
+
+func (a *localTerm) settingsAppearance(c *ui.Context) {
+	theme := c.Theme()
+	settingsSection(c, a.tr("显示与启动", "Display & launch"), func() {
+		ui.Row(c).MinHeight(46).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Text(c, a.tr("界面语言", "Interface language"))
+			ui.Spacer(c)
+			settingsSegmented(c, func() {
+				for _, language := range []struct{ code, label string }{
+					{"zh-Hans", "简体中文"}, {"en", "English"},
+				} {
+					settingsSegmentButton(c.Key(language.code), language.label, a.settings.draft.Language == language.code, func() {
+						a.settings.draft.Language = language.code
+					})
+				}
+			})
+		})
+		settingsDivider(c)
+		ui.Row(c).MinHeight(46).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Text(c, a.tr("明暗模式", "Color mode"))
+			ui.Spacer(c)
+			settingsSegmented(c, func() {
+				for _, option := range []struct {
+					source mygo.ThemeSource
+					label  string
+				}{
+					{mygo.ThemeSystem, a.tr("跟随系统", "System")},
+					{mygo.ThemeLight, a.tr("浅色", "Light")},
+					{mygo.ThemeDark, a.tr("深色", "Dark")},
+				} {
+					settingsSegmentButton(c.Key(option.source), option.label, a.settings.draft.Appearance == string(option.source), func() {
+						if a.settings.draft.Appearance != string(option.source) {
+							a.settings.draft.Appearance = string(option.source)
+							if a.win != nil {
+								mygo.Theme.SetSource(option.source)
+							}
+						}
+					})
+				}
+			})
+		})
+		settingsDivider(c)
+		ui.Row(c).MinHeight(50).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, a.tr("应用启动", "On launch"))
+				ui.Text(c, a.tr("启动后可手动新建终端", "You can open a terminal after launch")).
+					FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+			})
+			ui.Checkbox(c, &a.settings.draft.SkipStartupTerminal, a.tr("仅打开主窗口", "Open only the main window"))
+		})
+	})
+
+	a.ensureFontOptions()
+	settingsSection(c, a.tr("字体", "Fonts"), func() {
+		ui.Row(c).MinHeight(48).Padding(8, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+			label := a.tr("界面字体", "Interface font")
+			ui.Text(c, label).Grow(1).MinWidth(0)
+			ui.Combobox(c.Key("interface-font"), &a.settings.draft.UIFont, a.settings.uiFonts).Label(label).Width(168)
+			ui.Select(c.Key("interface-size"), &a.settings.draft.UIFontSize, store.InterfaceSizes).
+				Label(a.tr("界面字号", "Interface font size")).Width(68).MinWidth(0)
+			ui.Checkbox(c, &a.settings.draft.UIBold, a.tr("加粗", "Bold")).Label(a.tr("界面加粗", "Bold interface text"))
+		})
+		settingsDivider(c)
+		ui.Row(c).MinHeight(48).Padding(8, 14).AlignItems(ui.Center).Gap(10).Children(func() {
+			label := a.tr("终端字体", "Terminal font")
+			ui.Text(c, label).Grow(1).MinWidth(0)
+			ui.Combobox(c.Key("terminal-font"), &a.settings.draft.Font, a.settings.fonts).Label(label).Width(168)
+			ui.Select(c.Key("terminal-size"), &a.settings.draft.Size, store.TerminalSizes).
+				Label(a.tr("终端字号", "Terminal font size")).Width(68).MinWidth(0)
+			ui.Checkbox(c, &a.settings.draft.TerminalBold, a.tr("加粗", "Bold")).Label(a.tr("终端加粗", "Bold terminal text"))
+		})
+		settingsDivider(c)
+		font := terminalFontFor(a.settings.draft)
+		ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Children(func() {
+			ui.Text(c, a.tr("终端字体预览", "Terminal font preview")).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+			ui.Column(c).FillWidth().Padding(10, 12).Gap(4).Radius(6).
+				Background(a.workspace.consoleTheme.Background).Border(1, theme.Border).Children(func() {
+				ui.Text(c, a.tr("$ ls -la   终端预览", "$ ls -la   Terminal preview")).
+					Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).
+					TextColor(a.workspace.consoleTheme.Foreground)
+				ui.Row(c).Gap(12).Children(func() {
+					ui.Text(c, "drwxr-xr-x").Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).
+						TextColor(a.workspace.consoleTheme.Palette[4])
+					ui.Text(c, "main.go").Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).
+						TextColor(a.workspace.consoleTheme.Palette[2])
+					ui.Text(c, "0123456789").Font(font.Family).FontSize(font.Size).FontWeight(font.Weight).
+						TextColor(a.workspace.consoleTheme.Palette[3])
+				})
+			})
+		})
+	})
+	settingsSection(c, a.tr("终端行为", "Terminal behavior"), func() {
+		ui.Column(c).FillWidth().Padding(8, 14).Children(func() {
+			ui.Row(c).MinHeight(42).AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Text(c, a.tr("终端行高与连字", "Line height & ligatures")).Grow(1).MinWidth(0)
+				ui.Select(c.Key("line-height"), &a.settings.draft.LineHeight, store.LineHeightOptions).
+					Label(a.tr("行高", "Line height")).Width(76).MinWidth(0)
+				ui.Checkbox(c, &a.settings.draft.Ligatures, a.tr("启用连字", "Ligatures"))
+			})
+			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+			ui.Row(c).MinHeight(42).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, a.tr("光标样式", "Cursor style"))
+				ui.Spacer(c)
+				for _, opt := range []struct{ id, zh, en string }{
+					{"block", "方块", "Block"},
+					{"bar", "竖线", "Bar"},
+					{"underline", "下划线", "Underline"},
+				} {
+					selected := store.NormalizeCursorStyle(a.settings.draft.CursorStyle) == opt.id
+					b := ui.Button(c.Key(opt.id), a.tr(opt.zh, opt.en)).Selected(selected).OnClick(func() {
+						a.settings.draft.CursorStyle = opt.id
+					})
+					if selected {
+						b.Background(c.Theme().Selection).TextColor(c.Theme().Text)
+					}
+				}
+				blink := !a.settings.draft.NoCursorBlink
+				ui.Checkbox(c, &blink, a.tr("闪烁", "Blink"))
+				a.settings.draft.NoCursorBlink = !blink
+			})
+			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+			ui.Row(c).MinHeight(42).AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Text(c, a.tr("滚动历史上限 (MB)", "Scrollback limit (MB)")).Grow(1).MinWidth(0)
+				ui.Select(c.Key("scrollback"), &a.settings.draft.Scrollback, store.ScrollbackOptions).
+					Label(a.tr("滚动历史", "Scrollback")).Width(84).MinWidth(0)
+			})
+			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Checkbox(c, &a.settings.draft.OptionAsAlt, a.tr("将 Option 键作为 Alt/Meta（macOS）", "Use Option key as Alt/Meta (macOS)"))
+			})
+			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Checkbox(c, &a.settings.draft.AutoTitle, a.tr("自动跟随终端动态标题（OSC 0/2）", "Follow terminal title automatically (OSC 0/2)"))
+			})
+			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Checkbox(c, &a.settings.draft.ConfirmCloseActive, a.tr("关闭运行中的会话前二次确认", "Confirm before closing active sessions"))
+			})
+		})
+	})
+}
+
+func (a *localTerm) settingsTheme(c *ui.Context) {
+	theme := c.Theme()
+	ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Text(c, a.tr("配色风格", "Color palette")).FontSize(interfaceTextSize(c, 12)).Bold().TextColor(theme.TextMuted).Margin(0, 2)
+		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Stretch).Children(func() {
+			for _, style := range themeStyles {
+				selected := a.settings.draft.ThemeStyle == style.id
+				label := a.tr(style.chinese, style.english)
+				preview := paletteFor(mygo.ThemeSource(a.settings.draft.Appearance), theme.Dark, style.id)
+				card := ui.ButtonBase(c.Key(style.id)).Grow(1).Basis(0).MinWidth(0).Padding(10).Gap(10).Radius(8).
+					Label(label).Selected(selected).Background(theme.Surface).Border(1, theme.Border).
+					OnClick(func() { a.settings.draft.ThemeStyle = style.id })
+				if selected {
+					card.Background(theme.Selection).Border(1.5, theme.Accent)
+				} else if card.Hovered() {
+					card.Background(theme.SurfaceHover)
+				}
+				card.Children(func() {
+					ui.Column(c).FillWidth().Gap(8).Children(func() {
+						ui.Box(c).FillWidth().Height(72).Radius(6).Border(1, preview.chrome.Border).Draw(func(p *ui.Painter, r ui.Rect) {
+							sidebarW := r.W * 0.30
+							p.Fill(ui.Rect{X: r.X, Y: r.Y, W: sidebarW, H: r.H}, preview.chrome.Background, 0)
+							p.Fill(ui.Rect{X: r.X + sidebarW, Y: r.Y, W: r.W - sidebarW, H: r.H}, preview.console.Background, 0)
+							p.Line(r.X+sidebarW, r.Y, r.X+sidebarW, r.Y+r.H, 1, preview.chrome.Border)
+							// Sidebar hint lines
+							p.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 12, W: sidebarW - 14, H: 5}, preview.chrome.Selection, 2)
+							p.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 23, W: (sidebarW - 14) * 0.75, H: 4}, preview.chrome.Border, 2)
+							p.Fill(ui.Rect{X: r.X + 7, Y: r.Y + 33, W: (sidebarW - 14) * 0.6, H: 4}, preview.chrome.Border, 2)
+							// Terminal header accent tab underline + prompt lines
+							termX := r.X + sidebarW + 8
+							p.Fill(ui.Rect{X: termX, Y: r.Y + 11, W: 22, H: 2.5}, preview.chrome.Focus, 1)
+							p.Fill(ui.Rect{X: termX, Y: r.Y + 24, W: 14, H: 4}, preview.console.Palette[2], 2)
+							p.Fill(ui.Rect{X: termX + 18, Y: r.Y + 24, W: 36, H: 4}, preview.console.Foreground, 2)
+							p.Fill(ui.Rect{X: termX, Y: r.Y + 36, W: 28, H: 4}, preview.console.Palette[4], 2)
+							p.Fill(ui.Rect{X: termX + 32, Y: r.Y + 36, W: 18, H: 4}, preview.console.Palette[3], 2)
+							p.Fill(ui.Rect{X: termX, Y: r.Y + 49, W: 6, H: 10}, preview.console.Cursor, 1)
+						})
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+							name := ui.Text(c, label).FontSize(interfaceTextSize(c, 13))
+							if selected {
+								name.Bold().TextColor(theme.Text)
+							}
+							ui.Spacer(c)
+							if selected {
+								ui.Text(c, "✓").FontSize(interfaceTextSize(c, 13)).Bold().TextColor(theme.Accent)
+							}
+						})
+					})
+				})
+			}
+		})
+	})
+	a.ensureGhosttyThemes()
+	followLabel := a.tr("跟随界面主题", "Follow interface theme")
+	options := append([]string{followLabel}, a.settings.ghosttyThemes...)
+	selectedGhostty := a.settings.draft.TerminalTheme
+	if selectedGhostty == "" {
+		selectedGhostty = followLabel
+	}
+	ui.Row(c).MinHeight(46).AlignItems(ui.Center).Gap(10).Children(func() {
+		label := a.tr("终端配色主题（Ghostty）", "Terminal color theme (Ghostty)")
+		ui.Text(c, label).Grow(1).MinWidth(0)
+		ui.Combobox(c.Key("ghostty-theme"), &selectedGhostty, options).Label(label).Width(220)
+		if selectedGhostty == followLabel {
+			a.settings.draft.TerminalTheme = ""
+		} else {
+			a.settings.draft.TerminalTheme = selectedGhostty
+		}
+		if a.settings.draft.TerminalTheme != "" {
+			ui.Button(c, a.tr("重置", "Reset")).OnClick(func() {
+				a.settings.draft.TerminalTheme = ""
+			})
+		}
+	})
+	if console := a.workspace.consoleTheme; console != nil {
+		font := terminalFontFor(a.settings.draft)
+		ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(6).Background(console.Background).Border(1, c.Theme().Border).Children(func() {
+			ui.Text(c, "$ git status  # "+a.tr("实时终端配色预览", "Live terminal theme preview")).
+				Font(font.Family).FontSize(font.Size).TextColor(console.Foreground)
+			ui.Row(c).Gap(4).Children(func() {
+				for i := range 16 {
+					ui.Box(c.Key(i)).Size(14, 14).Radius(2).Background(console.Palette[i])
+				}
+			})
+		})
+	}
+}
+
+func (a *localTerm) tr(chinese, english string) string {
+	lang := a.settings.prefs.Language
+	if a.settings.open {
+		lang = a.settings.draft.Language
+	}
+	if lang == "en" {
+		return english
+	}
+	return chinese
+}

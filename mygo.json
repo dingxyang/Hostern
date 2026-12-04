@@ -1,0 +1,10 @@
+{
+  "name": "Hostern",
+  "identifier": "com.dingxyang.localterm",
+  "version": "0.1.0",
+  "updates": {
+    "github": "dingxyang/Hostern",
+    "publicKey": "uMUVgR26Tsd2dZ0fHszG08w8lhEEQ7REJZz8JWWfDhA="
+  },
+  "macos": { "minimumSystemVersion": "13.0" }
+}
