@@ -1392,7 +1392,7 @@ func TestE2E_SSHCurrentDirectoryMenu(t *testing.T) {
 	}
 }
 
-func TestE2E_LocalZshCommandMenu(t *testing.T) {
+func TestE2E_LocalZshTerminalMenu(t *testing.T) {
 	zsh, err := exec.LookPath("zsh")
 	if err != nil {
 		t.Skip("zsh unavailable")
@@ -1409,27 +1409,22 @@ func TestE2E_LocalZshCommandMenu(t *testing.T) {
 		return term != nil && strings.Contains(term.Text(), "fixture>")
 	})
 	term := app.app.workspace.active.activeTerm()
-	term.Send([]byte("echo first output; false\r"))
-	app.waitForAsync("first command exit code", func() bool {
-		code, ok := term.CommandExitCode()
-		return ok && code == 1
+
+	term.Send([]byte("echo fixture-output; false\r"))
+	app.waitForAsync("shell returned to prompt", func() bool {
+		return strings.Count(term.Text(), "fixture>") >= 2
 	})
-	term.Send([]byte("echo second output\r"))
-	app.waitForAsync("second command exit code", func() bool {
-		code, ok := term.CommandExitCode()
-		return ok && code == 0
-	})
-	app.click("Terminal")
-	app.Tester().Key(ui.Super|ui.Shift, ui.KeyUp)
-	app.Tester().Key(ui.Super|ui.Shift, ui.KeyUp)
-	app.chooseMenu("Terminal", "Command · exit code 1", "Copy Command Output")
-	if got := app.Tester().Clipboard(); got != "first output" {
-		t.Fatalf("copied output = %q, want first output", got)
+	app.rightClick("Terminal")
+	for _, label := range app.Tester().Menu() {
+		if strings.HasPrefix(label, "Command · exit code ") {
+			t.Fatalf("unexpected terminal menu item %q", label)
+		}
 	}
-	app.chooseMenu("Terminal", "Command · exit code 1", "Next Command")
-	app.chooseMenu("Terminal", "Command · exit code 0", "Copy Command Output")
-	if got := app.Tester().Clipboard(); got != "second output" {
-		t.Fatalf("copied output = %q, want second output", got)
+	if err := app.Tester().ChooseMenuItem("Copy Terminal Output"); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.Tester().Clipboard(); !strings.Contains(got, "\nfixture-output\n") {
+		t.Fatalf("copied terminal output is missing the fixture line: %q", got)
 	}
 }
 

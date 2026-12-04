@@ -3,11 +3,9 @@ package main
 import (
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/dingxyang/localterm/internal/store"
-	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -198,26 +196,6 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 			c.Services().WriteClipboard(output)
 		}
 	}
-	if term != nil {
-		if code, ok := term.CommandExitCode(); ok {
-			label := a.tr("命令 · 退出码 ", "Command · exit code ") + strconv.Itoa(code)
-			m.Submenu(label, func(sub *ui.Menu) {
-				if sub.Item(a.tr("跳到上一条命令", "Previous Command")).Shortcut(ui.Super|ui.Shift, ui.KeyUp).Chosen() {
-					a.jumpTerminalCommand(c, term, -1)
-				}
-				if sub.Item(a.tr("跳到下一条命令", "Next Command")).Shortcut(ui.Super|ui.Shift, ui.KeyDown).Chosen() {
-					a.jumpTerminalCommand(c, term, 1)
-				}
-				if sub.Item(a.tr("复制该命令的输出", "Copy Command Output")).Chosen() {
-					if output, found := term.CommandOutput(); found && output != "" {
-						c.Services().WriteClipboard(output)
-					} else {
-						c.Toast(a.tr("没有可复制的命令输出", "No command output to copy"))
-					}
-				}
-			})
-		}
-	}
 	m.Separator()
 	if m.Item(a.tr("向右分屏", "Split Right")).Shortcut(ui.Super, ui.KeyD).Chosen() {
 		a.splitActiveTab(splitHorizontal)
@@ -239,12 +217,6 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 	}
 	if m.Item(a.tr("关闭当前页签", "Close Current Tab")).Chosen() {
 		a.requestCloseTab(s)
-	}
-}
-
-func (a *localTerm) jumpTerminalCommand(c *ui.Context, term *terminal.Terminal, delta int) {
-	if code, ok := term.JumpCommand(delta); ok {
-		c.Toast(a.tr("命令退出码 ", "Command exit code ") + strconv.Itoa(code))
 	}
 }
 

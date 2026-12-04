@@ -46,10 +46,9 @@ var (
 	fnGestureEventSet, fnGestureEvent, fnSelectAll uintptr
 
 	fnGridRefHyperlinkURI, fnGridRefGraphemes, fnGridRefCell, fnTypeJSON, fnFormatterFormatAlloc, fnFormatterFree uintptr
-	fnTrackedGridRefPoint, fnTrackedGridRefFree                                                                   uintptr
 
 	// Bound with registerFunc below: they take structs or floats.
-	fnTerminalScrollViewport, fnTerminalGridRef, fnTerminalTrackGridRef, fnMouseEventSetPosition, fnSelectionFormatAlloc, fnFormatterTerminalNew uintptr
+	fnTerminalScrollViewport, fnTerminalGridRef, fnMouseEventSetPosition, fnSelectionFormatAlloc, fnFormatterTerminalNew uintptr
 )
 
 // Functions taking structs or floats by value, which purego passes as the
@@ -57,7 +56,6 @@ var (
 var (
 	terminalScrollViewport func(t uintptr, v scrollViewport)
 	terminalGridRef        func(t uintptr, p point, out *GridRef) int32
-	terminalTrackGridRef   func(t uintptr, p point, out *TrackedCell) int32
 	mouseEventSetPosition  func(ev uintptr, pos mousePosition)
 	selectionFormatAlloc   func(t uintptr, alloc uintptr, opts selectionFormatOptions, out *uintptr, n *uintptr) int32
 	formatterTerminalNew   func(alloc uintptr, out *uintptr, t uintptr, opts formatterOptions) int32
@@ -78,9 +76,6 @@ var symbols = []struct {
 	{"ghostty_terminal_compression_activity", &fnTerminalCompressionActivity},
 	{"ghostty_terminal_scroll_viewport", &fnTerminalScrollViewport},
 	{"ghostty_terminal_grid_ref", &fnTerminalGridRef},
-	{"ghostty_terminal_grid_ref_track", &fnTerminalTrackGridRef},
-	{"ghostty_tracked_grid_ref_point", &fnTrackedGridRefPoint},
-	{"ghostty_tracked_grid_ref_free", &fnTrackedGridRefFree},
 	{"ghostty_render_state_new", &fnRenderStateNew},
 	{"ghostty_render_state_free", &fnRenderStateFree},
 	{"ghostty_render_state_begin_update", &fnRenderStateBeginUpdate},
@@ -173,7 +168,6 @@ func load(path string) error {
 	}
 	registerFunc(&terminalScrollViewport, fnTerminalScrollViewport)
 	registerFunc(&terminalGridRef, fnTerminalGridRef)
-	registerFunc(&terminalTrackGridRef, fnTerminalTrackGridRef)
 	registerFunc(&mouseEventSetPosition, fnMouseEventSetPosition)
 	registerFunc(&selectionFormatAlloc, fnSelectionFormatAlloc)
 	registerFunc(&formatterTerminalNew, fnFormatterTerminalNew)

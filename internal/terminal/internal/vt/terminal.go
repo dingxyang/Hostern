@@ -415,12 +415,8 @@ func (t *Terminal) SelectAll() (Selection, bool) {
 // SelectionText returns the text of the selection, with soft-wrapped lines
 // joined and trailing spaces trimmed, as Ghostty copies it.
 func (t *Terminal) SelectionText() (string, bool) {
-	return t.formatSelection(nil)
-}
-
-func (t *Terminal) formatSelection(selection *Selection) (string, bool) {
 	var p, n uintptr
-	opts := selectionFormatOptions{size: unsafe.Sizeof(selectionFormatOptions{}), unwrap: true, trim: true, selection: selection}
+	opts := selectionFormatOptions{size: unsafe.Sizeof(selectionFormatOptions{}), unwrap: true, trim: true}
 	if selectionFormatAlloc(t.h, 0, opts, &p, &n) != 0 {
 		return "", false
 	}
@@ -429,90 +425,6 @@ func (t *Terminal) formatSelection(selection *Selection) (string, bool) {
 		call(fnFree, 0, p, n)
 	}
 	return s, true
-}
-
-const (
-	pointActive = 0
-	pointScreen = 2
-)
-
-// TrackedCell follows a cell as the terminal scrolls and reflows. It must be freed.
-type TrackedCell uintptr
-
-func (t *Terminal) TrackCell(x, y int) TrackedCell {
-	var ref TrackedCell
-	terminalTrackGridRef(t.h, point{tag: pointActive, x: uint16(x), y: uint32(y)}, &ref)
-	return ref
-}
-
-// CursorOnLastCell reports whether the rightmost cursor cell contains text.
-// After writing to the right margin the cursor stays on that cell until wrapping.
-func (t *Terminal) CursorOnLastCell(x, y int) bool {
-	cols, _ := t.Size()
-	if x != cols-1 {
-		return false
-	}
-	ref := GridRef{size: unsafe.Sizeof(GridRef{})}
-	if terminalGridRef(t.h, point{tag: pointActive, x: uint16(x), y: uint32(y)}, &ref) != 0 {
-		return false
-	}
-	var raw uint64
-	if !ok(call(fnGridRefCell, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&raw)))) {
-		return false
-	}
-	return cell.tag.of(raw) <= 1 && cell.codepoint.of(raw) != 0 || Wide(cell.wide.of(raw)) == SpacerTail
-}
-
-func (ref TrackedCell) Free() {
-	if ref != 0 {
-		call(fnTrackedGridRefFree, uintptr(ref))
-	}
-}
-
-// Position returns the cell's column and row, including scrollback.
-func (ref TrackedCell) Position() (x, y int, found bool) {
-	var p struct {
-		x uint16
-		y uint32
-	}
-	if ref == 0 || !ok(call(fnTrackedGridRefPoint, uintptr(ref), pointScreen, uintptr(unsafe.Pointer(&p)))) {
-		return 0, 0, false
-	}
-	return int(p.x), int(p.y), true
-}
-
-// TextBetween formats a range without changing the terminal's active selection.
-func (t *Terminal) TextBetween(start, end TrackedCell, includeEnd bool) (string, bool) {
-	selection := Selection{size: unsafe.Sizeof(Selection{})}
-	var startX, startY int
-	for i, mark := range [...]TrackedCell{start, end} {
-		x, y, ok := mark.Position()
-		if !ok {
-			return "", false
-		}
-		ref := &selection.start
-		if i == 1 {
-			if !includeEnd {
-				if x == 0 {
-					cols, _ := t.Size()
-					x, y = cols-1, y-1
-				} else {
-					x--
-				}
-			}
-			if y < startY || y == startY && x < startX {
-				return "", true
-			}
-			ref = &selection.end
-		} else {
-			startX, startY = x, y
-		}
-		ref.size = unsafe.Sizeof(GridRef{})
-		if terminalGridRef(t.h, point{tag: pointScreen, x: uint16(x), y: uint32(y)}, ref) != 0 {
-			return "", false
-		}
-	}
-	return t.formatSelection(&selection)
 }
 
 // Text returns the text of the screen and its scrollback, with

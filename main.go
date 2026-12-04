@@ -685,14 +685,13 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 	prefs := a.settings.prefs
 	var termRef *terminal.Terminal
 	options := terminal.Options{
-		ShellIntegration: e.Kind == store.Local,
-		Theme:            theme,
-		Dir:              e.Path,
-		Font:             font,
-		Cursor:           terminalCursorStyleFor(prefs),
-		NoBlink:          prefs.NoCursorBlink,
-		Scrollback:       terminalScrollbackBytesFor(prefs),
-		OptionAsAlt:      prefs.OptionAsAlt,
+		Theme:       theme,
+		Dir:         e.Path,
+		Font:        font,
+		Cursor:      terminalCursorStyleFor(prefs),
+		NoBlink:     prefs.NoCursorBlink,
+		Scrollback:  terminalScrollbackBytesFor(prefs),
+		OptionAsAlt: prefs.OptionAsAlt,
 		OnTitle: func(title string) {
 			if title == "" || s == nil {
 				return

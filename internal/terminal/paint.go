@@ -125,13 +125,6 @@ func (v *view) paint(p *ui.Painter, r ui.Rect) {
 	v.scrollbar = t.term.Scrollbar()
 	v.searchMatches = t.searchMatches
 	v.searchCurrent = t.searchCurrent
-	v.commandRow = -1
-	if t.commands != nil && t.commands.selected != 0 {
-		if block, ok := t.currentCommand(); ok {
-			row, _ := block.row()
-			v.commandRow = row - int(v.scrollbar.Offset)
-		}
-	}
 	t.mu.Unlock()
 	rs := t.rs
 	if !held {
@@ -437,9 +430,6 @@ func (v *view) draw(p *ui.Painter, r ui.Rect) {
 		}
 		if line.sel {
 			p.Fill(ui.Rect{X: ox + float32(line.selA)*cw, Y: ry, W: float32(line.selB-line.selA+1) * cw, H: ch}, selection, 0)
-		}
-		if y == v.commandRow {
-			p.Fill(ui.Rect{X: max(r.X, ox-3), Y: ry, W: 2, H: ch}, color(v.colors.Foreground).Alpha(0.65), 0)
 		}
 	}
 	if len(v.searchMatches) > 0 {

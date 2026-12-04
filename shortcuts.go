@@ -135,20 +135,6 @@ func (a *localTerm) handleShortcuts(c *ui.Context) {
 		a.openTerminalSearch()
 		return
 	}
-	if s := a.workspace.active; s != nil && s.files == nil && s.term != nil {
-		if term := s.activeTerm(); term != nil {
-			if _, ok := term.CommandExitCode(); ok {
-				if c.Shortcut(ui.Super|ui.Shift, ui.KeyUp) {
-					a.jumpTerminalCommand(c, term, -1)
-					return
-				}
-				if c.Shortcut(ui.Super|ui.Shift, ui.KeyDown) {
-					a.jumpTerminalCommand(c, term, 1)
-					return
-				}
-			}
-		}
-	}
 	if c.Shortcut(ui.Super, ui.KeyD) {
 		a.splitActiveTab(splitHorizontal)
 		return

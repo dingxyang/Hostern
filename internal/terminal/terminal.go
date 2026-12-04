@@ -50,8 +50,6 @@ type Options struct {
 	// StartupCommand is executed by the default shell when Command is empty.
 	// The terminal session ends when that shell exits.
 	StartupCommand string
-	// ShellIntegration records command boundaries for interactive local Zsh.
-	ShellIntegration bool
 	// Dir is the working directory of the program: the user's home
 	// directory when empty.
 	Dir string
@@ -182,7 +180,6 @@ type Terminal struct {
 	curTheme      *Theme
 	searchMatches []SearchMatch
 	searchCurrent int
-	commands      *commandHistory
 	v             *view
 }
 
@@ -298,18 +295,8 @@ func (t *Terminal) start(o *pty.Options) {
 	s := t.size
 	t.mu.Unlock()
 	o.Cols, o.Rows, o.Width, o.Height = s.cols, s.rows, s.cols*s.cellW, s.rows*s.cellH
-	cleanup := func() {}
-	if t.opts.ShellIntegration && len(t.opts.Command) == 0 && len(o.Args) == 1 && filepath.Base(o.Path) == "zsh" {
-		if remove, ok := setupZshIntegration(o); ok {
-			cleanup = remove
-			t.mu.Lock()
-			t.commands = &commandHistory{}
-			t.mu.Unlock()
-		}
-	}
 	proc, err := pty.Start(*o)
 	if err != nil {
-		cleanup()
 		t.write([]byte("\x1b[31m" + err.Error() + "\x1b[0m"))
 		t.code.Store(-1)
 		t.finish()
@@ -319,7 +306,6 @@ func (t *Terminal) start(o *pty.Options) {
 	if t.closed {
 		t.mu.Unlock()
 		proc.Close()
-		cleanup()
 		t.finish()
 		return
 	}
@@ -331,7 +317,6 @@ func (t *Terminal) start(o *pty.Options) {
 	t.mu.Unlock()
 	go func() {
 		code, _ := proc.Wait()
-		cleanup()
 		t.code.Store(int64(code))
 		// What the program wrote before exiting is still to be read; then
 		// hang up whatever else has the terminal, as terminal apps do.
@@ -430,11 +415,7 @@ func (t *Terminal) write(p []byte) {
 	var ev events
 	var title string
 	if t.term != nil {
-		if t.commands != nil {
-			t.commands.write(t.term, p)
-		} else {
-			t.term.Write(p)
-		}
+		t.term.Write(p)
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
@@ -712,9 +693,6 @@ func (t *Terminal) Close() error {
 	// free it under the locks.
 	t.mu.Lock()
 	t.rmu.Lock()
-	if t.commands != nil {
-		t.commands.clear()
-	}
 	t.term.Free()
 	t.term = nil
 	t.rs.Free()

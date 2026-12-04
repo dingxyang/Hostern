@@ -84,7 +84,6 @@ type view struct {
 	scrollbar     vt.Scrollbar
 	searchMatches []SearchMatch
 	searchCurrent int
-	commandRow    int
 	lines         []rowCache
 	shaped        lru
 	rowBuffer     rowBuffer
@@ -270,9 +269,6 @@ func (v *view) clearScreen() {
 		return
 	}
 	t.term.SetSelection(nil)
-	if t.commands != nil {
-		t.commands.clear()
-	}
 	t.term.ScrollToBottom()
 	x, y := t.term.Cursor()
 	seq := "\x1b[3J"
