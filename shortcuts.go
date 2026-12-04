@@ -18,6 +18,7 @@ var shortcutActions = [...]shortcutAction{
 	{"关闭当前页签", "Close current tab", store.DefaultShortcutChords[1]},
 	{"切换侧栏", "Toggle sidebar", store.DefaultShortcutChords[2]},
 	{"打开系统设置", "Open settings", store.DefaultShortcutChords[3]},
+	{"切换视图模式", "Cycle view mode", store.DefaultShortcutChords[4]},
 }
 
 // App shortcuts require Command so ordinary terminal input stays available.
@@ -119,6 +120,7 @@ func (a *localTerm) handleShortcuts(c *ui.Context) {
 		},
 		a.toggleSidebar,
 		a.openSettings,
+		a.cycleViewMode,
 	}
 	for i, run := range actions {
 		mods, key := a.shortcutBinding(i)

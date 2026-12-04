@@ -12,7 +12,7 @@ import (
 )
 
 func TestAppMenuLeavesCloseShortcutToTerminal(t *testing.T) {
-	menu := buildAppMenu(&mygo.MenuItem{Label: "Check for Updates"})
+	menu := (&localTerm{}).buildAppMenu(&mygo.MenuItem{Label: "Check for Updates"})
 	items := menu.Items()
 	file := slices.IndexFunc(items, func(item *mygo.MenuItem) bool {
 		return item.Role == mygo.RoleFileMenu
@@ -29,6 +29,33 @@ func TestAppMenuLeavesCloseShortcutToTerminal(t *testing.T) {
 	}
 	if shortcut := submenu[index].Accelerator; shortcut != "" {
 		t.Fatalf("Close Window accelerator = %q, want empty", shortcut)
+	}
+}
+
+func TestViewMenuSelectsWorkspaceMode(t *testing.T) {
+	app := &localTerm{}
+	app.appMenu = app.buildAppMenu(&mygo.MenuItem{Label: "Check for Updates"})
+	items := app.appMenu.Items()
+	index := slices.IndexFunc(items, func(item *mygo.MenuItem) bool { return item.Role == mygo.RoleViewMenu })
+	if index < 0 {
+		t.Fatal("View menu is missing")
+	}
+	for _, mode := range workspaceViewModes {
+		if !slices.ContainsFunc(items[index].Submenu, func(item *mygo.MenuItem) bool { return item.ID == "view-mode-"+mode.id }) {
+			t.Fatalf("View menu is missing %s", mode.id)
+		}
+	}
+	for _, mode := range workspaceViewModes {
+		item := app.appMenu.ItemByID("view-mode-" + mode.id)
+		item.Click(item, nil)
+		if app.currentViewMode() != mode.id || !item.IsChecked() {
+			t.Fatalf("View menu did not select %s", mode.id)
+		}
+		for _, other := range workspaceViewModes {
+			if other.id != mode.id && app.appMenu.ItemByID("view-mode-"+other.id).IsChecked() {
+				t.Fatalf("View menu kept %s checked after selecting %s", other.id, mode.id)
+			}
+		}
 	}
 }
 

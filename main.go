@@ -67,6 +67,7 @@ type treeState struct {
 	search               string
 	selected             string
 	expanded             map[string]*bool
+	collapsedSections    [2]bool
 	doublePress          string
 	projectIcons         map[string]*ui.Bitmap
 	projectIconDataCache map[string]string
@@ -217,6 +218,7 @@ type localTerm struct {
 	probes    probeCache
 	savers    persistenceState
 	updates   updateState
+	appMenu   *mygo.Menu
 	win       *mygo.Window
 	update    func(func())
 }
@@ -271,10 +273,10 @@ func main() {
 		app.workspace.projectID = app.settings.state.ProjectID
 
 		mygo.App.SetLocale(app.settings.prefs.Language)
-		app.installAppMenu()
 		app.tree.storeError = err
 		app.restoreConnectionSelection()
 		app.restoreViewMode()
+		app.installAppMenu()
 		mygo.Theme.SetSource(mygo.ThemeSource(store.NormalizeAppearance(app.settings.prefs.Appearance)))
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: "Hostern", Width: 1080, Height: 680,
@@ -886,6 +888,22 @@ const (
 	viewModeMinimal  = "minimal"
 )
 
+var workspaceViewModes = [...]struct{ id, zh, en string }{
+	{viewModeSidebar, "侧栏视图", "Sidebar View"},
+	{viewModeProjects, "项目视图", "Project View"},
+	{viewModeMinimal, "极简模式", "Minimal Mode"},
+}
+
+func (a *localTerm) currentViewMode() string {
+	if a.workspace.projectView {
+		return viewModeProjects
+	}
+	if a.workspace.minimalView {
+		return viewModeMinimal
+	}
+	return viewModeSidebar
+}
+
 func (a *localTerm) restoreViewMode() {
 	switch a.settings.prefs.ViewMode {
 	case viewModeProjects:
@@ -901,16 +919,42 @@ func (a *localTerm) restoreViewMode() {
 	}
 }
 
-func (a *localTerm) saveViewMode(mode string) {
-	if a.settings.path == "" || a.settings.prefs.ViewMode == mode {
-		return
+func (a *localTerm) setViewMode(mode string) {
+	if a.settings.prefs.ViewMode != mode {
+		next := a.settings.prefs
+		next.ViewMode = mode
+		if a.settings.path == "" || a.savePreferencesNow(next) == nil {
+			a.settings.prefs = next
+		}
 	}
-	next := a.settings.prefs
-	next.ViewMode = mode
-	if err := a.savePreferencesNow(next); err != nil {
-		return
+	a.applyViewMode(mode)
+}
+
+func (a *localTerm) applyViewMode(mode string) {
+	a.workspace.projectView = mode == viewModeProjects
+	a.workspace.minimalView = mode == viewModeMinimal
+	if mode == viewModeSidebar {
+		a.workspace.sidebarHidden = false
 	}
-	a.settings.prefs = next
+	if a.workspace.projectView {
+		a.syncProject()
+	} else if a.workspace.active == nil && len(a.workspace.tabs) > 0 {
+		a.activate(a.workspace.tabs[len(a.workspace.tabs)-1])
+	}
+	a.workspace.focusTab = a.workspace.active != nil
+	a.persistWorkspaceView()
+	a.syncViewMenu()
+}
+
+func (a *localTerm) cycleViewMode() {
+	switch a.currentViewMode() {
+	case viewModeSidebar:
+		a.setViewMode(viewModeProjects)
+	case viewModeProjects:
+		a.setViewMode(viewModeMinimal)
+	case viewModeMinimal:
+		a.setViewMode(viewModeSidebar)
+	}
 }
 
 func (a *localTerm) openLocal(c *ui.Context) {
@@ -929,13 +973,8 @@ func (a *localTerm) openLocal(c *ui.Context) {
 }
 
 func (a *localTerm) toggleSidebar() {
-	if a.workspace.projectView {
-		a.workspace.sidebarHidden = false
-		a.toggleProjects()
-		return
-	}
-	if a.workspace.minimalView {
-		a.toggleMinimal()
+	if a.currentViewMode() != viewModeSidebar {
+		a.setViewMode(viewModeSidebar)
 		return
 	}
 	a.workspace.sidebarHidden = !a.workspace.sidebarHidden
@@ -976,20 +1015,4 @@ func (a *localTerm) persistWorkspaceView() {
 		next.ProjectID = a.workspace.projectID
 		a.saveAppStateAsync(nil, next)
 	}
-}
-
-func (a *localTerm) toggleMinimal() {
-	a.workspace.minimalView = !a.workspace.minimalView
-	if a.workspace.minimalView {
-		a.workspace.projectView = false
-		if a.workspace.active == nil && len(a.workspace.tabs) > 0 {
-			a.activate(a.workspace.tabs[len(a.workspace.tabs)-1])
-		}
-		a.saveViewMode(viewModeMinimal)
-	} else {
-		a.workspace.sidebarHidden = false
-		a.saveViewMode(viewModeSidebar)
-	}
-	a.workspace.focusTab = a.workspace.active != nil
-	a.persistWorkspaceView()
 }

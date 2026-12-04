@@ -14,7 +14,7 @@ var (
 	LineHeightOptions     = []string{"1.0", "1.1", "1.2", "1.3", "1.4", "1.5"}
 	ScrollbackOptions     = []string{"1", "5", "10", "25", "50", "100"}
 	CursorStyleOptions    = []string{"block", "bar", "underline"}
-	DefaultShortcutChords = [4]string{"⌘T", "⌘W", "⌘⇧B", "⌘,"}
+	DefaultShortcutChords = [5]string{"⌘T", "⌘W", "⌘⇧B", "⌘,", "⌘⇧L"}
 )
 
 func NormalizeCursorStyle(s string) string {

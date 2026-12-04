@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"image/color"
 	"net"
 	"os"
@@ -133,7 +134,7 @@ func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
 			store.Entry{ID: "nested-local", Parent: "group", Kind: store.Local, Name: "Nested folder", Path: dir},
 			store.Entry{ID: "empty", Kind: store.Category, Name: "Fixture empty group"},
 		),
-		settings:  settingsState{state: store.AppState{RecentConnections: []string{"remote", "local"}}},
+		settings:  settingsState{state: store.AppState{RecentConnections: []string{"deleted", "remote", "group", "local"}}},
 		workspace: workspaceState{sidebar: 270},
 	}
 	*app.expansion("group") = true
@@ -149,16 +150,42 @@ func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
 			y = rect.Y
 		}
 	}
-	checkOrder("最近使用 · 本地目录", "Fixture folder", "最近使用 · 远程主机", "Fixture server",
-		"本地目录", "Nested folder", "远程主机", "Nested server", "分组", "Fixture empty group")
+	checkOrder("本地目录", "Fixture folder", "Nested folder", "远程主机", "Fixture server", "Nested server", "分组", "Fixture empty group", "最近")
+	texts := view.Texts()
+	recentTexts := texts[slices.Index(texts, "最近")+1:]
+	remote := slices.Index(recentTexts, "Fixture server")
+	local := slices.Index(recentTexts, "Fixture folder")
+	if remote < 0 || local <= remote || slices.Contains(recentTexts, "Fixture group") {
+		t.Fatalf("expected one recent section in most-recent-first order, got %q", recentTexts)
+	}
+
+	click(t, view, "本地目录")
+	if view.HasText("Nested folder") || !view.HasText("Nested server") {
+		t.Fatal("collapsing Local directories should only hide its own rows")
+	}
+	click(t, view, "本地目录")
+	click(t, view, "远程主机")
+	if view.HasText("Nested server") || !view.HasText("Nested folder") {
+		t.Fatal("collapsing Remote hosts should only hide its own rows")
+	}
+	view.Key(0, ui.KeySpace)
+	if !view.HasText("Nested server") {
+		t.Fatal("Space on the Remote hosts heading should reopen its rows")
+	}
+	click(t, view, "远程主机")
 
 	click(t, view, "搜索连接")
 	view.Type("Nested server")
 	checkOrder("远程主机", "Fixture group", "Nested server")
-	for _, label := range []string{"本地目录", "Nested folder", "最近使用 · 远程主机"} {
+	for _, label := range []string{"本地目录", "Nested folder", "最近"} {
 		if _, ok := view.Find(label); ok {
 			t.Fatalf("search kept unrelated sidebar item %q", label)
 		}
+	}
+	view.Key(ui.Super, ui.KeyA)
+	view.Key(0, ui.KeyBackspace)
+	if view.HasText("Nested server") || !view.HasText("Nested folder") {
+		t.Fatal("clearing search should restore the previous section visibility")
 	}
 }
 
@@ -459,6 +486,7 @@ func TestSettingsUI(t *testing.T) {
 	if !view.HasText("Interface language") || !view.HasText("Terminal font") || view.HasText("Shortcuts") {
 		t.Fatalf("language search should open the merged appearance page: %v", view.Texts())
 	}
+	view.Scroll(400, 280, 0, 100)
 	pickFont := func(label, font string, x float32) {
 		t.Helper()
 		row, ok := view.Find(label)
@@ -1076,6 +1104,8 @@ func TestShortcutSettingsUI(t *testing.T) {
 	if app.settings.draft.Shortcuts[2] != "⌘⇧S" {
 		t.Fatalf("shortcut picker did not update the draft: %v", app.settings.draft.Shortcuts)
 	}
+	click(t, view, "⌘⇧L")
+	view.Key(ui.Super|ui.Shift, ui.KeyY)
 	app.settings.draft.Shortcuts[0] = "⌘⇧S"
 	click(t, view, "保存")
 	if !app.settings.open || !view.HasText("快捷键重复：⌘⇧S") {
@@ -1085,7 +1115,7 @@ func TestShortcutSettingsUI(t *testing.T) {
 	click(t, view, "保存")
 
 	saved, err := store.LoadPreferences(app.settings.path, defaultInterfaceSizeString())
-	if err != nil || !saved.SkipStartupTerminal || saved.Shortcuts[2] != "⌘⇧S" {
+	if err != nil || !saved.SkipStartupTerminal || saved.Shortcuts[2] != "⌘⇧S" || saved.Shortcuts[4] != "⌘⇧Y" {
 		t.Fatalf("settings were not saved: %+v, %v", saved, err)
 	}
 	view.Key(ui.Super|ui.Shift, ui.KeyB)
@@ -1095,6 +1125,14 @@ func TestShortcutSettingsUI(t *testing.T) {
 	view.Key(ui.Super|ui.Shift, ui.KeyS)
 	if !app.workspace.sidebarHidden {
 		t.Fatal("assigned shortcut did not toggle the sidebar")
+	}
+	view.Key(ui.Super|ui.Shift, ui.KeyL)
+	if app.currentViewMode() != viewModeSidebar {
+		t.Fatal("old view mode shortcut still triggered")
+	}
+	view.Key(ui.Super|ui.Shift, ui.KeyY)
+	if app.currentViewMode() != viewModeProjects {
+		t.Fatal("assigned shortcut did not cycle the view mode")
 	}
 }
 
@@ -1331,13 +1369,23 @@ printf '%s|%s\n' "$1" "$2"
 }
 
 func TestThemedTabStates(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		name, palette := "light", lightPalette
+		if dark {
+			name, palette = "dark", darkPalette
+		}
+		t.Run(name, func(t *testing.T) { testThemedTabStates(t, dark, palette.chrome) })
+	}
+}
+
+func testThemedTabStates(t *testing.T, dark bool, theme ui.Theme) {
 	first, second := &session{name: "First"}, &session{name: "Second"}
 	app := &localTerm{
 		workspace: workspaceState{tabs: []*session{first, second}, active: first},
 	}
 	view := ui.NewTester(func(c *ui.Context) {
 		app.applyTheme(c)
-		ui.Row(c).Height(36).Background(c.Theme().Background).Children(func() {
+		ui.Row(c).Height(terminalTabContentHeight).Background(c.Theme().Background).Children(func() {
 			app.tabHeader(c.Key(first), first)
 			app.tabHeader(c.Key(second), second)
 		})
@@ -1345,12 +1393,13 @@ func TestThemedTabStates(t *testing.T) {
 			app.tabColorView(c, picker)
 		}
 	}, 400, 380)
-	view.SetDark(true)
-	countColor := func(want ui.Color) int {
+	view.SetDark(dark)
+	countPixels := func(want ui.Color, area image.Rectangle) int {
 		img := view.Image()
 		count := 0
-		for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
-			for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+		area = area.Intersect(img.Bounds())
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			for x := area.Min.X; x < area.Max.X; x++ {
 				if img.RGBAAt(x, y) == (color.RGBA{R: want.R, G: want.G, B: want.B, A: want.A}) {
 					count++
 				}
@@ -1358,26 +1407,27 @@ func TestThemedTabStates(t *testing.T) {
 		}
 		return count
 	}
-	if countColor(darkPalette.chrome.Border) != 2*(terminalTabContentHeight-14) {
+	countColor := func(want ui.Color) int { return countPixels(want, image.Rect(0, 0, 400, 380)) }
+	if countColor(theme.Border) != 2*(terminalTabContentHeight-14) {
 		t.Error("expected one short vertical divider per tab")
 	}
-	indicator := darkPalette.chrome.Focus
+	indicator := theme.Focus
 	if pixels := countColor(indicator); pixels == 0 {
 		t.Error("selected tab underline was not rendered")
 	}
-	if countColor(darkPalette.chrome.Border.Mix(darkPalette.chrome.TextMuted, 0.35)) != 0 {
+	if countColor(theme.Selection) != 0 {
 		t.Error("selected tab rendered a card outline")
 	}
 	r, ok := view.Find("Second")
 	if !ok {
 		t.Fatal("inactive tab was not rendered")
 	}
-	textPixels := countColor(darkPalette.chrome.Text)
+	textPixels := countColor(theme.Text)
 	view.Move(r.X+r.W/2, r.Y+r.H/2)
-	if countColor(darkPalette.chrome.Text) <= textPixels {
+	if countColor(theme.Text) <= textPixels {
 		t.Error("hovered tab title was not brightened")
 	}
-	if countColor(darkPalette.chrome.SurfaceHover) != 0 {
+	if countColor(theme.SurfaceHover) != 0 {
 		t.Error("hovered tab should not render a filled background")
 	}
 
@@ -1387,20 +1437,53 @@ func TestThemedTabStates(t *testing.T) {
 	if err := view.ChooseMenuItem("设置页签颜色…"); err != nil {
 		t.Fatal(err)
 	}
+	defaultOption, hasDefault := view.Find("默认")
+	red, hasRed := view.Find("红色")
+	orange, hasOrange := view.Find("橙色")
+	if !hasDefault || !hasRed || !hasOrange || red.Y != orange.Y || red.X+red.W >= orange.X {
+		t.Fatalf("expected two columns of color options: red=%+v orange=%+v", red, orange)
+	}
+	defaultBounds := image.Rect(int(defaultOption.X), int(defaultOption.Y), int(defaultOption.X+defaultOption.W), int(defaultOption.Y+defaultOption.H))
+	if countPixels(theme.Text, defaultBounds) == 0 || countPixels(theme.Selection, defaultBounds) == 0 {
+		t.Error("selected default option must show readable text on the selection background")
+	}
+	view.Key(0, ui.KeyTab)
+	if !view.Focused("红色") {
+		t.Error("keyboard focus did not move from the selected option to the first color")
+	}
 	for _, hex := range []string{"#D35C69", "#CF873B", "#579B68", "#429D9E", "#588BD4", "#9674D1"} {
 		if countColor(ui.Hex(hex)) < 100 {
 			t.Errorf("swatch %s was not rendered in the color picker", hex)
 		}
 	}
 	click(t, view, "蓝色")
-	if countColor(ui.Hex("#588BD4")) != 24 {
-		t.Error("custom underline color was not rendered on the inactive tab")
+	blue := ui.Hex("#588BD4")
+	secondTabColors := func() (int, int) {
+		t.Helper()
+		tab, ok := view.Find("Second")
+		if !ok {
+			t.Fatal("second tab disappeared")
+		}
+		x := int(tab.X)
+		marker := image.Rect(x, 4, x+22, terminalTabContentHeight-4)
+		underline := image.Rect(x+7, terminalTabContentHeight-2, int(tab.X+tab.W), terminalTabContentHeight)
+		return countPixels(blue, marker), countPixels(indicator, underline)
+	}
+	if swatch, line := secondTabColors(); swatch < 40 || line != 0 {
+		t.Error("custom color should appear next to the inactive tab title without an underline")
 	}
 
-	before := countColor(darkPalette.chrome.Focus)
+	before := countColor(theme.Focus)
 	view.Key(0, ui.KeyTab)
-	if !view.Focused("First") || countColor(darkPalette.chrome.Focus) <= before {
-		t.Errorf("keyboard focus ring was not rendered on the selected tab: focused=%v, before=%d, after=%d", view.Focused("First"), before, countColor(darkPalette.chrome.Focus))
+	if !view.Focused("First") || countColor(theme.Focus) <= before {
+		t.Errorf("keyboard focus ring was not rendered on the selected tab: focused=%v, before=%d, after=%d", view.Focused("First"), before, countColor(theme.Focus))
+	}
+	click(t, view, "Second")
+	if app.workspace.active != second {
+		t.Fatal("clicking the colored tab did not activate it")
+	}
+	if swatch, line := secondTabColors(); swatch < 40 || line == 0 {
+		t.Errorf("active colored tab must show a swatch and underline: swatch=%d underline=%d", swatch, line)
 	}
 }
 
@@ -1432,7 +1515,7 @@ func TestProjectViewUI(t *testing.T) {
 	if !dividerFound || !firstTabFound || firstTab.X != divider.X+divider.W {
 		t.Fatalf("terminal tabs must start at the content edge: divider=%+v, tab=%+v", divider, firstTab)
 	}
-	click(t, view, "切换到项目视图")
+	view.Key(ui.Super|ui.Shift, ui.KeyL)
 	visible("搜索连接", false)
 	visible("First directory", true)
 	visible("First shell", true)
@@ -1623,9 +1706,36 @@ func TestProjectRailScrollKeepsSettingsVisible(t *testing.T) {
 	if !titleFound || !backFound || back.Y < 0 || back.Y+back.H > 32 || title.Y <= 32 {
 		t.Fatalf("back button must sit in the header above the settings title: title=%+v, back=%+v", title, back)
 	}
-	click(t, view, "返回")
+	x, y := back.X+back.W/2, back.Y+back.H/2
+	checkBackBackground := func(state string) {
+		t.Helper()
+		frame := view.Image()
+		background := frame.RGBAAt(int(back.X+back.W+2), int(y))
+		for _, offset := range []int{0, 3} {
+			if pixel := frame.RGBAAt(int(back.X)+offset, int(y)); pixel != background {
+				t.Fatalf("back should have no button background or border while %s", state)
+			}
+		}
+	}
+	checkBackBackground("idle")
+	view.Move(x, y)
+	checkBackBackground("hovered")
+	view.Press(x, y)
+	checkBackBackground("pressed")
+	view.Release(x, y)
 	if app.settings.open || !app.workspace.projectView {
 		t.Fatal("back did not return to the project view")
+	}
+	click(t, view, "设置")
+	for i := 0; i < 10 && !view.Focused("返回"); i++ {
+		view.Key(0, ui.KeyTab)
+	}
+	if !view.Focused("返回") {
+		t.Fatal("back should remain reachable by keyboard")
+	}
+	view.Key(0, ui.KeyEnter)
+	if app.settings.open || !app.workspace.projectView {
+		t.Fatal("keyboard activation did not return to the project view")
 	}
 }
 
@@ -1649,21 +1759,17 @@ func TestMinimalModeUI(t *testing.T) {
 	}
 	view := ui.NewTester(app.view, 800, 530)
 
-	projectSwitch, found := view.Find("切换到项目视图")
-	if !found {
-		t.Fatal("the toolbar should offer project view from the sidebar")
+	click(t, view, "设置")
+	if !view.HasText("布局") {
+		t.Fatal("Appearance settings should show the Layout section")
 	}
-	click(t, view, "切换到项目视图")
-	minimalSwitch, found := view.Find("切换到极简模式")
-	if !found || minimalSwitch != projectSwitch {
-		t.Fatal("the mode switch should offer minimal mode in the same toolbar position")
+	click(t, view, "极简模式")
+	if app.workspace.minimalView {
+		t.Fatal("choosing a layout should wait for Settings to be saved")
 	}
-	if _, found := view.Find("切换到项目视图"); found {
-		t.Fatal("project view should show a single mode switch")
-	}
-	click(t, view, "切换到极简模式")
+	click(t, view, "保存")
 	if !app.workspace.minimalView || app.workspace.projectView {
-		t.Fatal("clicking minimal mode did not enter minimal view")
+		t.Fatal("saving the minimal layout did not enter minimal view")
 	}
 	if _, found := view.Find("搜索连接"); found {
 		t.Fatal("sidebar should be hidden in minimal mode")
@@ -1716,9 +1822,13 @@ func TestMinimalModeUI(t *testing.T) {
 	}
 
 	// Switching back to project view and then to the sidebar should persist each mode.
-	click(t, view, "切换到项目视图")
+	view.Key(ui.Super|ui.Shift, ui.KeyL)
+	if app.currentViewMode() != viewModeSidebar {
+		t.Fatal("cycling from minimal mode should show the sidebar view")
+	}
+	view.Key(ui.Super|ui.Shift, ui.KeyL)
 	if !app.workspace.projectView || app.workspace.minimalView {
-		t.Fatal("clicking project view should leave minimal mode")
+		t.Fatal("cycling from the sidebar should enter project view")
 	}
 	if saved, err = store.LoadPreferences(settingsPath, defaultInterfaceSizeString()); err != nil || saved.ViewMode != viewModeProjects {
 		t.Fatalf("project view mode was not persisted: %+v, err=%v", saved, err)

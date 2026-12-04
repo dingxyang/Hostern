@@ -189,11 +189,45 @@ func (a *localTerm) installAppMenu() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	mygo.App.SetMenu(buildAppMenu(updater.MenuItem()))
+	a.appMenu = a.buildAppMenu(updater.MenuItem())
+	mygo.App.SetMenu(a.appMenu)
 }
 
-func buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
+func (a *localTerm) buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
 	closeWindow := &mygo.MenuItem{Role: mygo.RoleClose}
+	viewItems := make([]*mygo.MenuItem, 0, len(workspaceViewModes)+10)
+	for _, mode := range workspaceViewModes {
+		viewItems = append(viewItems, &mygo.MenuItem{
+			ID: "view-mode-" + mode.id, Label: a.tr(mode.zh, mode.en), Type: mygo.MenuItemRadio,
+			Checked: a.currentViewMode() == mode.id,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				change := func() {
+					if a.hasOpenModal() {
+						a.syncViewMenu()
+						return
+					}
+					a.setViewMode(mode.id)
+				}
+				if a.update != nil {
+					a.update(change)
+				} else {
+					change()
+				}
+			},
+		})
+	}
+	viewItems = append(viewItems,
+		mygo.Separator(),
+		&mygo.MenuItem{Role: mygo.RoleReload},
+		&mygo.MenuItem{Role: mygo.RoleForceReload},
+		&mygo.MenuItem{Role: mygo.RoleToggleDevTools},
+		mygo.Separator(),
+		&mygo.MenuItem{Role: mygo.RoleResetZoom},
+		&mygo.MenuItem{Role: mygo.RoleZoomIn},
+		&mygo.MenuItem{Role: mygo.RoleZoomOut},
+		mygo.Separator(),
+		&mygo.MenuItem{Role: mygo.RoleToggleFullScreen},
+	)
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Hostern", Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
@@ -209,13 +243,23 @@ func buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
 		}},
 		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{closeWindow}},
 		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu},
+		{Role: mygo.RoleViewMenu, Submenu: viewItems},
 		{Role: mygo.RoleWindowMenu},
 	})
 	// MyGo fills in the Close role's default accelerator when building the
 	// menu. Clear it so the native menu leaves Cmd+W to the tab/pane shortcut.
 	closeWindow.SetAccelerator("")
 	return menu
+}
+
+func (a *localTerm) syncViewMenu() {
+	if a.appMenu == nil {
+		return
+	}
+	item := a.appMenu.ItemByID("view-mode-" + a.currentViewMode())
+	if !item.IsChecked() {
+		item.SetChecked(true)
+	}
 }
 
 func formatVersionLabel(v string) string {

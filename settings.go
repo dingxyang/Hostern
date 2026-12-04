@@ -16,17 +16,22 @@ import (
 
 func (a *localTerm) settingsToolbar(c *ui.Context) {
 	bar := c.TitleBar()
+	theme := c.Theme()
 	ui.Row(c).Height(max(bar.Height, 32)).Shrink(0).AlignItems(ui.Center).
-		Padding(0, bar.Right+8, 0, bar.Left+8).Background(c.Theme().Background).DragWindow().Children(func() {
+		Padding(0, bar.Right+8, 0, bar.Left+10).Background(theme.Background).DragWindow().Children(func() {
 		label := a.tr("返回", "Back")
-		button := ui.ButtonBase(c).Height(26).PaddingX(6).Gap(4).Center().Radius(5).
-			Label(label).OnClick(a.closeSettings)
-		if button.Hovered() {
-			button.Background(c.Theme().SurfaceHover)
-		}
+		button := ui.ButtonBase(c).Height(24).Padding(0, 9, 0, 6).Gap(4).
+			Background(ui.Transparent).FocusRing(false).Role(ui.RoleButton).Label(label).OnClick(a.closeSettings)
 		button.Children(func() {
-			ui.Text(c, "←").FontSize(interfaceTextSize(c, 15)).TextColor(c.Theme().TextMuted)
-			ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).TextColor(c.Theme().TextMuted)
+			ui.Box(c).Size(16, 16).Shrink(0).Role(ui.RoleNone).Draw(func(p *ui.Painter, r ui.Rect) {
+				var chevron ui.Path
+				chevron.MoveTo(r.X+10, r.Y+4).LineTo(r.X+6, r.Y+8).LineTo(r.X+10, r.Y+12)
+				p.StrokePath(&chevron, 1.5, theme.Text)
+			})
+			text := ui.Text(c, label).SingleLine().FontSize(interfaceTextSize(c, 12)).TextColor(theme.Text)
+			if button.FocusVisible() {
+				text.Underline()
+			}
 		})
 	})
 }
@@ -140,6 +145,7 @@ func (a *localTerm) ensureGhosttyThemes() {
 
 func (a *localTerm) openSettings() {
 	a.settings.draft = a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
+	a.settings.draft.ViewMode = a.currentViewMode()
 	a.settings.search = ""
 	a.settings.err = ""
 	a.settings.open, a.settings.tab, a.settings.recordingShortcut = true, settingsAppearanceTab, 0
@@ -160,7 +166,11 @@ func (a *localTerm) saveSettings() {
 		return
 	}
 	next := a.settings.draft.WithDefaults(defaultInterfaceSizeString())
-	next.ViewMode = a.settings.prefs.ViewMode
+	switch next.ViewMode {
+	case viewModeSidebar, viewModeProjects, viewModeMinimal:
+	default:
+		next.ViewMode = a.currentViewMode()
+	}
 	for i, chord := range next.Shortcuts {
 		if chord != "—" && slices.Contains(next.Shortcuts[:i], chord) {
 			a.settings.tab, a.settings.search = settingsShortcutsTab, ""
@@ -240,6 +250,9 @@ func (a *localTerm) saveSettings() {
 	}
 	prevLang := a.settings.prefs.Language
 	a.settings.prefs = next
+	if next.ViewMode != a.currentViewMode() {
+		a.applyViewMode(next.ViewMode)
+	}
 	a.settings.err = ""
 	a.applyPrereleaseSetting(next.CheckPrereleases)
 	if prevLang != next.Language {
@@ -263,48 +276,91 @@ func (a *localTerm) closeSettings() {
 	a.workspace.focusTab = a.workspace.active != nil
 }
 
+func settingsIcon(c *ui.Context, page int, color ui.Color) {
+	ui.Box(c).Size(18, 18).Shrink(0).Role(ui.RoleNone).Draw(func(p *ui.Painter, r ui.Rect) {
+		x, y := r.X, r.Y
+		const stroke = 1.35
+		var detail ui.Path
+		switch page {
+		case settingsAppearanceTab:
+			p.Stroke(ui.Rect{X: x + 2, Y: y + 3, W: 14, H: 10}, color, 2, stroke)
+			detail.MoveTo(x+9, y+13).LineTo(x+9, y+16).MoveTo(x+6, y+16).LineTo(x+12, y+16)
+		case settingsShortcutsTab:
+			p.Stroke(ui.Rect{X: x + 1.5, Y: y + 4, W: 15, H: 10}, color, 2, stroke)
+			detail.MoveTo(x+5, y+7.5).LineTo(x+5.5, y+7.5).
+				MoveTo(x+8.75, y+7.5).LineTo(x+9.25, y+7.5).
+				MoveTo(x+12.5, y+7.5).LineTo(x+13, y+7.5).
+				MoveTo(x+6, y+10.5).LineTo(x+12, y+10.5)
+		case settingsAgentsTab:
+			p.Stroke(ui.Rect{X: x + 3, Y: y + 5.5, W: 12, H: 9}, color, 2.5, stroke)
+			detail.MoveTo(x+9, y+5.5).LineTo(x+9, y+2.75).
+				MoveTo(x+1.5, y+9).LineTo(x+1.5, y+11).
+				MoveTo(x+16.5, y+9).LineTo(x+16.5, y+11).
+				MoveTo(x+6.75, y+9.5).LineTo(x+6.75, y+10.5).
+				MoveTo(x+11.25, y+9.5).LineTo(x+11.25, y+10.5)
+		case settingsQuickCommandsTab:
+			p.Stroke(ui.Rect{X: x + 1.5, Y: y + 3, W: 15, H: 12}, color, 2, stroke)
+			detail.MoveTo(x+5, y+6.5).LineTo(x+7.5, y+9).LineTo(x+5, y+11.5).
+				MoveTo(x+9.5, y+11.5).LineTo(x+13, y+11.5)
+		case settingsThemeTab:
+			detail.MoveTo(x+9.5, y+15.75).
+				CubeTo(x+5.25, y+16, x+2, y+13.2, x+2, y+9).
+				CubeTo(x+2, y+5.2, x+5.2, y+2.4, x+9.2, y+2.4).
+				CubeTo(x+13.4, y+2.4, x+16, y+5.4, x+16, y+8.2).
+				CubeTo(x+16, y+10.35, x+14.25, y+11.6, x+12.35, y+11.15).
+				CubeTo(x+10.7, y+10.7, x+9.75, y+11.9, x+10.6, y+13.35).
+				CubeTo(x+11.25, y+14.5, x+10.75, y+15.65, x+9.5, y+15.75).Close().
+				MoveTo(x+5.3, y+9).LineTo(x+5.6, y+9).
+				MoveTo(x+7.5, y+5.9).LineTo(x+7.8, y+5.9).
+				MoveTo(x+11.5, y+5.9).LineTo(x+11.8, y+5.9)
+		case settingsUpdatesTab:
+			detail.MoveTo(x+14.5, y+6.75).
+				CubeTo(x+13.5, y+3.5, x+9.5, y+2, x+6.25, y+3.65).
+				CubeTo(x+3, y+5.25, x+2.4, y+9.5, x+4.1, y+12.2).
+				CubeTo(x+6.5, y+16, x+12.2, y+16.25, x+14.65, y+11.65).
+				MoveTo(x+14.75, y+3.25).LineTo(x+14.75, y+7.25).LineTo(x+10.75, y+7.25)
+		}
+		p.StrokePath(&detail, stroke, color)
+	})
+}
+
 func (a *localTerm) settingsView(c *ui.Context) {
 	if a.settings.recordingShortcut == 0 && c.Shortcut(0, ui.KeyEscape) {
 		a.closeSettings()
 		return
 	}
 	pages := [...]struct {
-		title, subtitle, icon, keywords string
-		draw                            func(*ui.Context)
+		title, subtitle, keywords string
+		draw                      func(*ui.Context)
 	}{
 		settingsAppearanceTab: {
 			a.tr("外观", "Appearance"),
 			a.tr("自定义界面语言、启动行为、明暗模式与字体排版。", "Customize language, launch behavior, color mode, and typography."),
-			"◐",
-			"语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm",
+			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm",
 			a.settingsAppearance,
 		},
 		settingsShortcutsTab: {
 			a.tr("快捷键", "Shortcuts"),
 			a.tr("自定义或停用全局应用快捷键。", "Customize or disable global application shortcuts."),
-			"⌘",
-			"按键 键盘 录入 keyboard keys binding",
+			"按键 键盘 录入 切换视图 keyboard keys binding cycle view mode",
 			a.settingsShortcuts,
 		},
 		settingsAgentsTab: {
 			a.tr("Agent", "Agents"),
 			a.tr("为新建终端菜单中的 AI CLI 配置默认启动参数。", "Configure default launch arguments for AI CLIs in the new terminal menu."),
-			"›",
 			"codex claude 启动 参数 launch arguments 路径 环境变量 gemini path env",
 			a.settingsAgents,
 		},
-		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段和自动执行选项。", "Manage command snippets and automatic execution."), "⚡", "命令 片段 自动执行 主机 quick command snippet auto execute host", a.settingsQuickCommands},
+		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段和自动执行选项。", "Manage command snippets and automatic execution."), "命令 片段 自动执行 主机 quick command snippet auto execute host", a.settingsQuickCommands},
 		settingsThemeTab: {
 			a.tr("主题", "Theme"),
 			a.tr("选择界面与终端的配色风格，保存前可实时预览。", "Choose a color palette for the interface and terminal with live preview."),
-			"◈",
 			"配色 海蓝 松林 color palette ocean forest ghostty 终端主题",
 			a.settingsTheme,
 		},
 		settingsUpdatesTab: {
 			a.tr("更新", "Updates"),
 			a.tr("通过 GitHub Releases 检查与管理应用自动更新。", "Check for updates and configure automatic updates via GitHub Releases."),
-			"↻",
 			"更新 版本 github release beta 预发布 检查 自动 重启 update version check automatic prerelease",
 			a.settingsUpdates,
 		},
@@ -316,12 +372,19 @@ func (a *localTerm) settingsView(c *ui.Context) {
 			return strings.Contains(strings.ToLower(title+" "+keywords), query)
 		}
 		firstMatch := -1
-		ui.Column(c).Width(192).Shrink(0).Padding(16, 12).Gap(4).Background(theme.Background).Children(func() {
-			ui.Text(c, a.tr("系统设置", "Settings")).FontSize(interfaceTextSize(c, 13)).Bold().
-				TextColor(theme.TextMuted).Margin(0, 4, 8)
+		ui.Column(c).Width(192).Shrink(0).Padding(14, 12).Gap(3).Background(theme.Background).Children(func() {
+			ui.Text(c, a.tr("系统设置", "Settings")).FontSize(interfaceTextSize(c, 15)).Bold().
+				TextColor(theme.Text).Margin(0, 8, 7)
 			ui.TextInput(c, &a.settings.search).Label(a.tr("搜索设置", "Search settings")).
-				Placeholder(a.tr("搜索设置…", "Search settings…")).MinWidth(0).FillWidth()
-			ui.Box(c).Height(8)
+				Placeholder(a.tr("搜索设置…", "Search settings…")).FontSize(interfaceTextSize(c, 12)).
+				Padding(6, 8, 6, 28).Radius(6).MinWidth(0).FillWidth().
+				DrawOver(func(p *ui.Painter, r ui.Rect) {
+					x, y := r.X+13, r.Y+r.H/2
+					var lens ui.Path
+					lens.Circle(x, y-1, 3.6).MoveTo(x+2.6, y+1.6).LineTo(x+5, y+4)
+					p.StrokePath(&lens, 1.3, theme.TextMuted)
+				})
+			ui.Box(c).Height(6)
 			for i, page := range pages {
 				if matches(page.title, page.keywords) {
 					firstMatch = i
@@ -336,22 +399,23 @@ func (a *localTerm) settingsView(c *ui.Context) {
 					continue
 				}
 				selected := a.settings.tab == i
-				button := ui.ButtonBase(c.Key(i)).Height(34).FillWidth().PaddingX(10).
+				button := ui.ButtonBase(c.Key(i)).MinHeight(32).FillWidth().Padding(5, 9, 5, 12).
 					Justify(ui.Start).AlignItems(ui.Center).Gap(9).Radius(6).
-					Role(ui.RoleTab).Label(page.title).Selected(selected).Background(ui.Transparent).
+					Role(ui.RoleTab).Label(page.title).Selected(selected).Background(ui.Transparent).FocusRingOffset(0).
 					OnClick(func() { a.settings.tab, a.settings.recordingShortcut = i, 0 })
 				iconColor := theme.TextMuted
-				labelColor := theme.Text
 				if selected {
-					button.Background(theme.Selection)
-					iconColor = theme.Accent
-					labelColor = theme.Text
+					button.Background(theme.Background.Mix(theme.Focus, 0.10)).
+						DrawOver(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(ui.Rect{X: r.X + 3, Y: r.Y + (r.H-14)/2, W: 2, H: 14}, theme.Focus, 1)
+						})
+					iconColor = theme.Focus
 				} else if button.Hovered() {
-					button.Background(theme.SurfaceHover)
+					button.Background(theme.Background.Mix(theme.Text, 0.07))
 				}
 				button.Children(func() {
-					ui.Text(c, page.icon).Width(18).FontSize(interfaceTextSize(c, 14)).TextColor(iconColor)
-					label := ui.Text(c, page.title).SingleLine().FontSize(interfaceTextSize(c, 13)).TextColor(labelColor)
+					settingsIcon(c, i, iconColor)
+					label := ui.Text(c, page.title).MinWidth(0).SingleLine().FontSize(interfaceTextSize(c, 13)).TextColor(theme.Text)
 					if selected {
 						label.Bold()
 					}
@@ -365,7 +429,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 					page := pages[a.settings.tab]
 					ui.Box(c).Size(32, 32).Shrink(0).Center().Radius(8).
 						Background(theme.Selection).Children(func() {
-						ui.Text(c, page.icon).FontSize(interfaceTextSize(c, 16)).TextColor(theme.Accent)
+						settingsIcon(c, a.settings.tab, theme.Focus)
 					})
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, page.title).FontSize(interfaceTextSize(c, 17)).Bold()
@@ -440,6 +504,19 @@ func settingsSegmentButton(c *ui.Context, label string, selected bool, onClick f
 
 func (a *localTerm) settingsAppearance(c *ui.Context) {
 	theme := c.Theme()
+	settingsSection(c, a.tr("布局", "Layout"), func() {
+		ui.Row(c).MinHeight(46).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
+			ui.Text(c, a.tr("工作区视图", "Workspace view"))
+			ui.Spacer(c)
+			settingsSegmented(c, func() {
+				for _, mode := range workspaceViewModes {
+					settingsSegmentButton(c.Key(mode.id), a.tr(mode.zh, mode.en), a.settings.draft.ViewMode == mode.id, func() {
+						a.settings.draft.ViewMode = mode.id
+					})
+				}
+			})
+		})
+	})
 	settingsSection(c, a.tr("显示与启动", "Display & launch"), func() {
 		ui.Row(c).MinHeight(46).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
 			ui.Text(c, a.tr("界面语言", "Interface language"))

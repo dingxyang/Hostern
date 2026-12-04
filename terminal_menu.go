@@ -95,47 +95,74 @@ type tabColorPicker struct {
 
 func (a *localTerm) tabColorView(c *ui.Context, picker *tabColorPicker) {
 	c = c.Key(picker)
+	theme := c.Theme()
+	title := a.tr("设置页签颜色", "Set Tab Color")
 	ui.Modal(c, &picker.open, func() {
-		ui.Column(c).Width(260).Gap(4).Children(func() {
-			ui.Text(c, a.tr("设置页签颜色", "Set Tab Color")).Bold().Margin(0, 0, 8)
-			for _, option := range []struct {
-				chinese, english string
-				color            ui.Color
-			}{
-				{"默认", "Default", ui.Transparent},
-				{"红色", "Red", ui.Hex("#D35C69")},
-				{"橙色", "Orange", ui.Hex("#CF873B")},
-				{"绿色", "Green", ui.Hex("#579B68")},
-				{"青色", "Teal", ui.Hex("#429D9E")},
-				{"蓝色", "Blue", ui.Hex("#588BD4")},
-				{"紫色", "Purple", ui.Hex("#9674D1")},
-			} {
-				label := a.tr(option.chinese, option.english)
-				selected := picker.session.tabColor == option.color
-				button := ui.ButtonBase(c).FillWidth().Height(30).PaddingX(8).Gap(8).
-					AlignItems(ui.Center).Label(label).Selected(selected).Background(ui.Transparent).
-					OnClick(func() {
-						picker.session.tabColor = option.color
-						picker.open = false
-					})
-				if button.Hovered() {
-					button.Background(c.Theme().SurfaceHover)
-				}
-				button.Children(func() {
-					swatch := ui.Box(c).Size(14, 14).Radius(3).Background(option.color)
-					if option.color == ui.Transparent {
-						swatch.Border(1, c.Theme().TextMuted)
-					}
-					ui.Text(c, label)
-					if selected {
-						ui.Spacer(c)
-						ui.Text(c, "✓")
+		ui.Column(c).Width(272).Gap(12).Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				ui.Text(c, title).FontSize(interfaceTextSize(c, 16)).Bold()
+				ui.Text(c, picker.session.name).SingleLine().MinWidth(0).
+					FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+			})
+			ui.Column(c).FillWidth().Gap(8).Role(ui.RoleRadioGroup).Label(title).Children(func() {
+				tabColorOption(c, picker, a.tr("默认", "Default"), ui.Transparent)
+				ui.Grid(c).FillWidth().Columns(2).Gap(8).Children(func() {
+					for _, option := range []struct {
+						chinese, english string
+						color            ui.Color
+					}{
+						{"红色", "Red", ui.Hex("#D35C69")},
+						{"橙色", "Orange", ui.Hex("#CF873B")},
+						{"绿色", "Green", ui.Hex("#579B68")},
+						{"青色", "Teal", ui.Hex("#429D9E")},
+						{"蓝色", "Blue", ui.Hex("#588BD4")},
+						{"紫色", "Purple", ui.Hex("#9674D1")},
+					} {
+						tabColorOption(c, picker, a.tr(option.chinese, option.english), option.color)
 					}
 				})
-			}
-			ui.Button(c, a.tr("取消", "Cancel")).OnClick(func() { picker.open = false })
+			})
+			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				ui.Button(c, a.tr("取消", "Cancel")).OnClick(func() { picker.open = false })
+			})
 		})
+	}).Label(title)
+}
+
+func tabColorOption(c *ui.Context, picker *tabColorPicker, label string, color ui.Color) {
+	theme := c.Theme()
+	selected := picker.session.tabColor == color
+	button := ui.ButtonBase(c.Key(color)).FillWidth().MinWidth(0).
+		Height(max(36, theme.FontSize+14)).PaddingX(10).Gap(8).Radius(6).
+		Justify(ui.Start).AlignItems(ui.Center).Role(ui.RoleRadio).Label(label).Checked(selected).
+		Background(theme.Surface).Border(1, theme.Border).
+		OnClick(func() {
+			picker.session.tabColor = color
+			picker.open = false
+		})
+	if selected {
+		button.Background(theme.Selection).Border(1, theme.Focus).AutoFocus()
+	}
+	if button.Hovered() {
+		button.Background(theme.SurfaceHover)
+	}
+	button.Children(func() {
+		tabColorSwatch(c, color, 16, 3)
+		name := ui.Text(c, label).SingleLine().MinWidth(0).TextColor(theme.Text)
+		if selected {
+			name.Bold()
+			ui.Spacer(c)
+			ui.Text(c, "✓").Bold().TextColor(theme.Focus).Role(ui.RoleNone)
+		}
 	})
+}
+
+func tabColorSwatch(c *ui.Context, color ui.Color, size, radius float32) {
+	outline := c.Theme().TextMuted
+	if color != ui.Transparent {
+		outline = color.Mix(c.Theme().Text, 0.35)
+	}
+	ui.Box(c).Size(size, size).Shrink(0).Radius(radius).Background(color).Border(1, outline).Role(ui.RoleNone)
 }
 
 type tabTitleForm struct {

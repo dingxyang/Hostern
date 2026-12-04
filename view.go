@@ -86,9 +86,8 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 		label = a.tr("显示侧栏", "Show sidebar")
 	}
 	const controlWidth = 30
-	const modeButtonMargin = 4
 	const leftPadding = 8
-	controlsEnd := bar.Left + leftPadding + 2*controlWidth + 2*modeButtonMargin
+	controlsEnd := bar.Left + leftPadding + controlWidth
 	tabStart := controlsEnd
 	if !a.workspace.projectView && !a.workspace.minimalView && !a.workspace.sidebarHidden {
 		tabStart = max(tabStart, a.workspace.sidebar+1)
@@ -104,36 +103,6 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 			ui.Box(c).Size(18, 16).Draw(func(p *ui.Painter, r ui.Rect) {
 				p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, color, 3, 1.3)
 				p.Line(r.X+6.5, r.Y+1.5, r.X+6.5, r.Y+r.H-1.5, 1.3, color)
-			})
-		})
-		showMinimal := a.workspace.projectView
-		modeLabel := a.tr("切换到项目视图", "Switch to project view")
-		switchMode := a.toggleProjects
-		if showMinimal {
-			modeLabel = a.tr("切换到极简模式", "Switch to minimal mode")
-			switchMode = a.toggleMinimal
-		}
-		theme := c.Theme()
-		mode := ui.ButtonBase(c).Size(controlWidth, 26).Margin(0, modeButtonMargin).Shrink(0).Radius(5).Center().
-			Label(modeLabel).Tooltip(modeLabel).Background(ui.Transparent).OnClick(switchMode)
-		if mode.Hovered() {
-			mode.Background(theme.SurfaceHover)
-		}
-		mode.Children(func() {
-			iconColor := theme.TextMuted
-			ui.Box(c).Size(18, 16).Draw(func(p *ui.Painter, r ui.Rect) {
-				if showMinimal {
-					p.Stroke(ui.Rect{X: r.X + 1, Y: r.Y + 1, W: r.W - 2, H: r.H - 2}, iconColor, 3, 1.3)
-					var prompt ui.Path
-					prompt.MoveTo(r.X+5, r.Y+5.5).LineTo(r.X+7.5, r.Y+8).LineTo(r.X+5, r.Y+10.5)
-					p.StrokePath(&prompt, 1.3, iconColor)
-					p.Line(r.X+9.5, r.Y+10.5, r.X+13, r.Y+10.5, 1.3, iconColor)
-					return
-				}
-				for _, offset := range []float32{1, 6.5, 12} {
-					p.Fill(ui.Rect{X: r.X + 1, Y: r.Y + offset, W: 3, H: 3}, iconColor, 0.8)
-				}
-				p.Stroke(ui.Rect{X: r.X + 7, Y: r.Y + 1, W: 10, H: 14}, iconColor, 2, 1.3)
 			})
 		})
 		if tabStart > controlsEnd {
@@ -180,9 +149,6 @@ func (a *localTerm) connections(c *ui.Context) {
 			var drop store.Drop
 			scroll.Children(func() {
 				searching := strings.TrimSpace(a.tree.search) != ""
-				if !searching {
-					a.recentConnectionRows(c)
-				}
 				entries := a.filteredConnections()
 				if len(entries) == 0 && searching {
 					ui.Text(c, a.tr("没有匹配的连接", "No matching connections")).TextColor(c.Theme().TextMuted).Margin(6)
@@ -197,9 +163,18 @@ func (a *localTerm) connections(c *ui.Context) {
 					if len(children[""]) == 0 {
 						continue
 					}
-					key := c.Key(titles[i])
-					connectionSectionTitle(key, titles[i])
-					ui.Tree(key, func() { a.treeItems(key, children, "", &drop) })
+					if i < len(a.tree.collapsedSections) && !searching {
+						if !connectionSectionToggle(c.Key(titles[i]), titles[i], &a.tree.collapsedSections[i]) {
+							continue
+						}
+					} else {
+						connectionSectionTitle(c.Key(titles[i]), titles[i])
+					}
+					tree := ui.TreeBase(c.Key(titles[i] + "-tree"))
+					tree.Root.Children(func() { a.treeItems(c, tree, children, "", &drop) })
+				}
+				if !searching {
+					a.recentConnectionRows(c.Key("recent"))
 				}
 			})
 			if !a.tree.savingEntries {
@@ -253,44 +228,60 @@ func connectionSectionTitle(c *ui.Context, title string) {
 		TextColor(c.Theme().TextMuted).Margin(6, 6, 2)
 }
 
+func connectionSectionToggle(c *ui.Context, title string, collapsed *bool) bool {
+	theme := c.Theme()
+	button := ui.ButtonBase(c).FillWidth().Height(22).Shrink(0).Margin(4, 0, 0).
+		PaddingX(6).Gap(4).Justify(ui.Start).AlignItems(ui.Center).
+		Radius(5).Background(ui.Transparent).Role(ui.RoleDisclosure).Label(title)
+	if button.Clicked() {
+		*collapsed = !*collapsed
+	}
+	button.Expanded(!*collapsed)
+	if button.Hovered() {
+		button.Background(theme.SurfaceHover)
+	}
+	button.Children(func() {
+		connectionChevron(c, !*collapsed)
+		ui.Text(c, title).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+	})
+	return !*collapsed
+}
+
+func connectionChevron(c *ui.Context, open bool) ui.Element {
+	color := c.Theme().TextMuted
+	return ui.Box(c).Size(12, 16).Shrink(0).Role(ui.RoleNone).Draw(func(p *ui.Painter, r ui.Rect) {
+		x, y := r.X+r.W/2, r.Y+r.H/2
+		var path ui.Path
+		if open {
+			path.MoveTo(x-3, y-1.5).LineTo(x, y+1.5).LineTo(x+3, y-1.5)
+		} else {
+			path.MoveTo(x-1.5, y-3).LineTo(x+1.5, y).LineTo(x-1.5, y+3)
+		}
+		p.StrokePath(&path, 1.5, color)
+	})
+}
+
 func (a *localTerm) recentConnectionRows(c *ui.Context) {
 	entries := a.recentEntries()
 	if len(entries) == 0 {
 		return
 	}
+	connectionSectionTitle(c, a.tr("最近", "Recent"))
 	theme := c.Theme()
 	nameSize := interfaceTextSize(c, 12)
-	rowInset := theme.Space(6) // Match the root tree's disclosure gutter.
-	for _, section := range []struct {
-		kind  store.EntryKind
-		title string
-	}{
-		{store.Local, a.tr("最近使用 · 本地目录", "Recent · Local directories")},
-		{store.Host, a.tr("最近使用 · 远程主机", "Recent · Remote hosts")},
-	} {
-		if !slices.ContainsFunc(entries, func(e store.Entry) bool { return e.Kind == section.kind }) {
-			continue
+	for _, entry := range entries {
+		key := c.Key(entry.ID)
+		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
+			Padding(0, 8, 0, 6).Justify(ui.Start).AlignItems(ui.Center).
+			Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name).
+			OnClick(func() { a.launch(entry) })
+		if btn.Hovered() {
+			btn.Background(theme.SurfaceHover)
 		}
-		connectionSectionTitle(c.Key(section.kind), section.title)
-		for _, entry := range entries {
-			if entry.Kind != section.kind {
-				continue
-			}
-			key := c.Key("recent:" + entry.ID)
-			btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
-				Padding(0, 8, 0, rowInset).Gap(theme.Space(0.5)).Justify(ui.Start).AlignItems(ui.Center).
-				Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name).
-				OnClick(func() { a.launch(entry) })
-			if btn.Hovered() {
-				btn.Background(theme.SurfaceHover)
-			}
-			btn.Children(func() {
-				connectionIcon(key, entry.Kind, theme.TextMuted)
-				ui.Text(key, entry.Name).SingleLine().MinWidth(0).FontSize(nameSize)
-			})
-		}
+		btn.Children(func() {
+			ui.Text(key, entry.Name).SingleLine().MinWidth(0).FontSize(nameSize)
+		})
 	}
-	ui.Box(c).Height(1).FillWidth().Margin(4, 6, 6).Background(theme.Border)
 }
 
 // splitConnectionTrees projects the saved tree into local, remote, and empty groups.
@@ -402,24 +393,27 @@ func iconButton(c *ui.Context, glyph, label string) ui.Element {
 	return button
 }
 
-func (a *localTerm) treeItems(c *ui.Context, children map[string][]store.Entry, parent string, drop *store.Drop) {
+func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[string][]store.Entry, parent string, drop *store.Drop) {
 	tree := a.tree.ensure()
+	theme := c.Theme()
 	for _, e := range children[parent] {
-		key := c.Key(e.ID)
-		var row ui.Element
 		var open *bool
 		if e.Kind == store.Category {
 			open = a.expansion(e.ID)
 			if strings.TrimSpace(a.tree.search) != "" {
 				open = new(true)
 			}
-			row = ui.TreeItem(key, "", open, func() { a.treeItems(key, children, e.ID, drop) })
-		} else {
+		}
+		key := c.Key(e.ID)
+		item := parts.Item(open)
+		row := item.Row.Height(theme.Space(7)).Gap(theme.Space(0.5)).AlignItems(ui.Center).
+			Padding(0, theme.Space(2)).PaddingStart(6 + theme.Space(4*float32(item.Depth())))
+		if open == nil {
 			target := e.Path
 			if e.Kind == store.Host {
 				target = e.Host
 			}
-			row = ui.TreeItem(key, "", nil, nil).Tooltip(target)
+			row.Tooltip(target)
 			if row.Shortcut(0, ui.KeyEnter) {
 				a.launch(e)
 			}
@@ -450,9 +444,14 @@ func (a *localTerm) treeItems(c *ui.Context, children map[string][]store.Entry, 
 			}
 			connectionIcon(key, e.Kind, iconColor)
 			ui.Text(key, e.Name).SingleLine().MinWidth(0)
+			if open != nil && connectionChevron(key, *open).Clicked() {
+				*open = !*open
+			}
 		})
 		if selected {
 			row.Background(c.Theme().Selection).TextColor(c.Theme().Text)
+		} else if row.Hovered() {
+			row.Background(theme.SurfaceHover)
 		}
 		if !a.tree.savingEntries {
 			row.Drag(connectionDrag(e.ID))
@@ -521,6 +520,7 @@ func (a *localTerm) treeItems(c *ui.Context, children map[string][]store.Entry, 
 				button.Invisible()
 			}
 		})
+		item.Group(func() { a.treeItems(c, parts, children, e.ID, drop) })
 	}
 }
 
@@ -625,20 +625,11 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 	if active && a.workspace.focusTab {
 		row.ScrollIntoView()
 	}
-	indicator := s.tabColor
-	height := float32(1)
-	if active {
-		height = 2
-		if indicator == ui.Transparent {
-			indicator = theme.Focus
-		}
-	}
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		const inset = 7
 		p.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + inset, W: 1, H: r.H - 2*inset}, theme.Border, 0)
-		if indicator != ui.Transparent {
-			const width = 24
-			p.Fill(ui.Rect{X: r.X + (r.W-width)/2, Y: r.Y + r.H - height, W: width, H: height}, indicator, 0)
+		if active {
+			p.Fill(ui.Rect{X: r.X + inset, Y: r.Y + r.H - 2, W: r.W - 2*inset, H: 2}, theme.Focus, 0)
 		}
 	})
 	row.Children(func() {
@@ -650,6 +641,9 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 			if tab.FocusVisible() {
 				ui.Box(c).Absolute().Top(3).Bottom(3).Left(2).Right(1).Border(1, theme.Focus)
 			}
+			if s.tabColor != ui.Transparent {
+				tabColorSwatch(c, s.tabColor, 10, 2)
+			}
 			if s.pinned {
 				ui.Box(c).Size(10, 12).Shrink(0).Draw(func(p *ui.Painter, r ui.Rect) {
 					x, y := r.X, r.Y
@@ -660,16 +654,16 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 					p.Line(x+5, y+7.5, x+5, y+11, 1, color)
 				})
 			}
+			label := ui.Text(c, s.name).SingleLine().MinWidth(0).FontSize(interfaceTextSize(c, 12)).TextColor(color)
+			if active {
+				label.Bold()
+			}
 			if !active && (s.hasNotification || s.hasBell) {
 				dotColor := theme.Focus
 				if s.hasNotification {
 					dotColor = theme.Accent
 				}
 				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(dotColor)
-			}
-			label := ui.Text(c, s.name).SingleLine().MinWidth(0).FontSize(interfaceTextSize(c, 12)).TextColor(color)
-			if active {
-				label.Bold()
 			}
 		})
 		closeButton := ui.ButtonBase(c).Size(22, 22).Shrink(0).Center().Background(ui.Transparent).FocusRing(false).

@@ -26,22 +26,6 @@ func (a *localTerm) projectSession(id string) *session {
 	return nil
 }
 
-func (a *localTerm) toggleProjects() {
-	a.workspace.projectView = !a.workspace.projectView
-	if a.workspace.projectView {
-		a.workspace.minimalView = false
-		a.saveViewMode(viewModeProjects)
-	} else {
-		a.saveViewMode(viewModeSidebar)
-	}
-	a.syncProject()
-	if !a.workspace.projectView && a.workspace.active == nil && len(a.workspace.tabs) > 0 {
-		a.activate(a.workspace.tabs[len(a.workspace.tabs)-1])
-	}
-	a.workspace.focusTab = a.workspace.active != nil
-	a.persistWorkspaceView()
-}
-
 func (a *localTerm) syncProject() {
 	if !a.workspace.projectView {
 		return
