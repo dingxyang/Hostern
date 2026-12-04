@@ -77,3 +77,4 @@ GitHub Actions 从标签读取版本（支持正式版 `v0.1.0` 和预发布版 
 - 侧栏中集中管理多个工作目录的设计，借鉴了 Mayoi 的项目页签。 [Mayoi](https://github.com/sorrycc/Mayoi)
 - 应用界面基于 MyGo 的原生 UI，终端组件在 MyGo v0.4.5 的终端插件基础上修改。 [MyGo](https://github.com/egoist/mygo) · [插件许可证](internal/terminal/LICENSE)
 - 终端组件使用 Ghostty 的 `libghostty-vt` 解析终端控制序列并维护终端状态。 [Ghostty](https://github.com/ghostty-org/ghostty)
+- 分发包随应用附带[第三方版权及许可声明](resources/ThirdPartyNotices.txt)。更新所分发的依赖或资源时，请同步更新声明。
