@@ -1891,3 +1891,55 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatal("connection tree entries should only appear in the new terminal menu in minimal mode")
 	}
 }
+
+func TestEntryFormAdvancedSSHSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connections.json")
+	existing := store.Entry{
+		ID:                  "prod",
+		Kind:                store.Host,
+		Name:                "生产机",
+		Host:                "10.0.0.1",
+		ProxyJump:           "bastion",
+		ServerAliveInterval: 60,
+	}
+	app := &localTerm{
+		tree:      newTestTreeState(t, path, existing),
+		workspace: workspaceState{sidebar: 270},
+	}
+	view := ui.NewTester(app.view, 1080, 680)
+
+	// New host starts with advanced SSH options collapsed.
+	app.newEntry(store.Host, store.Entry{}, true)
+	view.Frame()
+	if app.modals.editor.advancedOpen {
+		t.Fatal("advanced SSH section should be collapsed by default for new host")
+	}
+	if view.HasText("跳板机 ProxyJump") {
+		t.Fatal("advanced SSH fields should be hidden while collapsed")
+	}
+
+	// Clicking the collapsible header expands the section.
+	click(t, view, "高级 SSH 选项")
+	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
+		t.Fatal("clicking advanced SSH header should expand the section")
+	}
+
+	// Validation error on a collapsed advanced field should automatically expand it.
+	app.modals.editor.entry.Name = "测试"
+	app.modals.editor.entry.Host = "10.0.0.2"
+	app.modals.editor.keepAliveInput = "not-a-number"
+	app.modals.editor.advancedOpen = false
+	view.Frame()
+	click(t, view, "保存")
+	if !app.modals.editor.advancedOpen || app.modals.editor.error == "" {
+		t.Fatalf("invalid advanced field should expand section and show error: open=%v err=%q", app.modals.editor.advancedOpen, app.modals.editor.error)
+	}
+	click(t, view, "取消")
+
+	// Editing an entry that already has advanced SSH fields opens expanded.
+	app.editEntry("prod")
+	view.Frame()
+	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
+		t.Fatal("editing a host with advanced SSH config should open with advanced section expanded")
+	}
+}
