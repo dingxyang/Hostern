@@ -329,6 +329,52 @@ func TestSSHCommand(t *testing.T) {
 	}
 }
 
+func TestSSHReconnectWithEnter(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("set MYGO_GHOSTTY_VT to a local Ghostty dynamic library to run the PTY test")
+	}
+	if _, err := os.Stat("/usr/bin/ssh"); err != nil {
+		t.Skip("requires OpenSSH")
+	}
+	app := &localTerm{workspace: workspaceState{sidebarHidden: true}}
+	t.Cleanup(app.closeSessions)
+	app.launch(store.Entry{
+		Kind: store.Host, Name: "测试机", Host: "fixture.invalid",
+		ExtraSSHArgs: "-F /dev/null -o ProxyCommand=false",
+	})
+	view := ui.NewTester(app.view, 800, 530)
+	tab := app.workspace.active
+	pane := tab.activePaneNode()
+	waitForEnd := func(term *terminal.Terminal) {
+		t.Helper()
+		select {
+		case <-term.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("SSH did not exit")
+		}
+		view.Frame()
+		if !view.HasText("SSH 会话已结束 · 按 Enter 重连") {
+			t.Fatalf("missing reconnect prompt: %v", view.Texts())
+		}
+	}
+	old := pane.term
+	waitForEnd(old)
+	view.Key(ui.Shift, ui.KeyEnter)
+	if pane.term != old {
+		t.Fatal("Shift+Enter reconnected the pane")
+	}
+	view.Key(0, ui.KeyEnter)
+	if app.workspace.active != tab || tab.activePaneNode() != pane || pane.term == old || tab.term != pane.term {
+		t.Fatal("Enter did not replace the SSH terminal in the same pane")
+	}
+	next := pane.term
+	waitForEnd(next)
+	click(t, view, "重新连接")
+	if pane.term == next {
+		t.Fatal("Reconnect button did not retry the SSH session")
+	}
+}
+
 func TestSFTPCommand(t *testing.T) {
 	remote, err := (store.Entry{
 		Kind: store.Host, Name: "SFTP test", Host: "[fe80::1%en0]", User: "ops@example", Port: "02222",

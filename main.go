@@ -733,6 +733,21 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 	}
 	if e.Kind == store.Host {
 		options.Command = e.SSHCommand()
+		options.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
+			if mods != 0 || key != ui.KeyEnter {
+				return false
+			}
+			select {
+			case <-termRef.Done():
+				if a.workspace.active == s && node.term == termRef && !a.hasOpenModal() {
+					s.setActivePane(node)
+					a.reconnectPane(s, node)
+				}
+				return true
+			default:
+				return false
+			}
+		}
 		options.OnPaste = func(text string) bool {
 			return a.previewSSHPaste(s, node, termRef, e, text)
 		}
