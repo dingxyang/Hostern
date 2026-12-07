@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -54,6 +55,7 @@ type editor struct {
 	add            bool
 	open           bool
 	atRoot         bool
+	advancedOpen   bool
 	picking        bool
 	focusName      bool
 	error          string
@@ -462,6 +464,7 @@ func (a *localTerm) editEntry(id string) {
 				keepAliveInput: keepAlive,
 				projectBitmap:  a.tree.projectBitmap(e),
 				open:           true,
+				advancedOpen:   e.ProxyJump != "" || e.ServerAliveInterval > 0 || e.PortForwards != "" || e.ExtraSSHArgs != "",
 			}
 			if e.Kind == store.Host {
 				a.ensureSSHIdentities()
@@ -585,6 +588,7 @@ func (a *localTerm) saveEditor(form *editor) {
 				if parseErr != nil || sec < 0 || sec > 86400 {
 					return func() {
 						a.tree.savingEntries = false
+						form.advancedOpen = true
 						form.error = a.formatError(&store.ValidationError{Code: store.ErrSSHKeepAliveInvalid, Field: "serverAliveInterval"})
 					}
 				}
@@ -593,7 +597,12 @@ func (a *localTerm) saveEditor(form *editor) {
 		}
 		e, err := draft.Validated()
 		if err != nil {
+			var ve *store.ValidationError
+			openAdvanced := errors.As(err, &ve) && (ve.Field == "proxyJump" || ve.Field == "serverAliveInterval" || ve.Field == "portForwards" || ve.Field == "extraSshArgs")
 			return func() {
+				if openAdvanced {
+					form.advancedOpen = true
+				}
 				a.tree.savingEntries, form.error = false, a.formatError(err)
 			}
 		}
@@ -733,6 +742,21 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 	}
 	if e.Kind == store.Host {
 		options.Command = e.SSHCommand()
+		options.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
+			if mods != 0 || key != ui.KeyEnter {
+				return false
+			}
+			select {
+			case <-termRef.Done():
+				if a.workspace.active == s && node.term == termRef && !a.hasOpenModal() {
+					s.setActivePane(node)
+					a.reconnectPane(s, node)
+				}
+				return true
+			default:
+				return false
+			}
+		}
 		options.OnPaste = func(text string) bool {
 			return a.previewSSHPaste(s, node, termRef, e, text)
 		}

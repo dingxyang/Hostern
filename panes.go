@@ -22,14 +22,15 @@ const (
 )
 
 type paneNode struct {
-	id          string
-	axis        splitAxis
-	size        float32
-	first       *paneNode
-	second      *paneNode
-	term        *terminal.Terminal
-	view        ui.Handle
-	launchEntry store.Entry
+	id           string
+	axis         splitAxis
+	size         float32
+	first        *paneNode
+	second       *paneNode
+	term         *terminal.Terminal
+	view         ui.Handle
+	launchEntry  store.Entry
+	reconnecting bool
 }
 
 func (a *localTerm) focusActiveTerminal() {
@@ -331,7 +332,12 @@ func (a *localTerm) closePaneNode(s *session, target *paneNode) {
 }
 
 func (a *localTerm) reconnectPane(s *session, node *paneNode) {
-	if s == nil || node == nil {
+	if s == nil || node == nil || node.reconnecting || node.term == nil {
+		return
+	}
+	select {
+	case <-node.term.Done():
+	default:
 		return
 	}
 	entry := node.launchEntry
@@ -342,13 +348,7 @@ func (a *localTerm) reconnectPane(s *session, node *paneNode) {
 		return
 	}
 	oldTerm := node.term
-	node.term = nil
-	if s.activePane == node {
-		s.term = nil
-	}
-	if oldTerm != nil {
-		_ = oldTerm.Close()
-	}
+	node.reconnecting = true
 	font := terminalFontFor(a.settings.prefs)
 	theme := a.workspace.consoleTheme
 	if theme == nil {
@@ -357,6 +357,7 @@ func (a *localTerm) reconnectPane(s *session, node *paneNode) {
 	a.runTask(func() func() {
 		term, err := a.newTerminalFor(entry, s, node, font, theme)
 		return func() {
+			node.reconnecting = false
 			if !slices.Contains(a.workspace.tabs, s) || (s.rootPane != nil && !s.rootPane.contains(node)) {
 				if term != nil {
 					_ = term.Close()
@@ -372,6 +373,7 @@ func (a *localTerm) reconnectPane(s *session, node *paneNode) {
 			if s.activePane == node || s.rootPane == node {
 				s.term = term
 			}
+			_ = oldTerm.Close()
 			a.applyTerminalPrefsTo(term, a.settings.prefs)
 			if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != theme {
 				term.SetTheme(a.workspace.consoleTheme, nil)
@@ -459,14 +461,21 @@ func (a *localTerm) renderPaneNode(c *ui.Context, s *session, node *paneNode) {
 		select {
 		case <-node.term.Done():
 			ui.Row(key).AlignItems(ui.Center).Gap(10).Padding(6, 12).Background(c.Theme().Surface).FillWidth().Shrink(0).Children(func() {
-				ui.Text(key, a.tr("会话已结束 · 退出码 ", "Session ended · exit code ")+strconv.Itoa(node.term.ExitCode())).
-					FontSize(11).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
+				status := a.tr("会话已结束 · 退出码 ", "Session ended · exit code ") + strconv.Itoa(node.term.ExitCode())
 				btnLabel := a.tr("重新运行", "Rerun")
 				if node.launchEntry.Kind == store.Host || s.kind == store.Host {
+					status = a.tr("SSH 会话已结束 · 按 Enter 重连", "SSH session ended · Press Enter to reconnect")
 					btnLabel = a.tr("重新连接", "Reconnect")
+					if node.reconnecting {
+						status = a.tr("正在重新连接 SSH…", "Reconnecting SSH…")
+					}
+				} else if node.reconnecting {
+					status = a.tr("正在重启终端…", "Restarting terminal…")
 				}
+				ui.Text(key, status).
+					FontSize(11).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
 				if node.launchEntry.Kind != "" || s.launchEntry.Kind != "" {
-					ui.Button(key, btnLabel).OnClick(func() {
+					ui.Button(key, btnLabel).Disabled(node.reconnecting).OnClick(func() {
 						a.reconnectPane(s, node)
 					})
 				}

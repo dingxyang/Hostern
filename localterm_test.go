@@ -329,6 +329,52 @@ func TestSSHCommand(t *testing.T) {
 	}
 }
 
+func TestSSHReconnectWithEnter(t *testing.T) {
+	if os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("set MYGO_GHOSTTY_VT to a local Ghostty dynamic library to run the PTY test")
+	}
+	if _, err := os.Stat("/usr/bin/ssh"); err != nil {
+		t.Skip("requires OpenSSH")
+	}
+	app := &localTerm{workspace: workspaceState{sidebarHidden: true}}
+	t.Cleanup(app.closeSessions)
+	app.launch(store.Entry{
+		Kind: store.Host, Name: "测试机", Host: "fixture.invalid",
+		ExtraSSHArgs: "-F /dev/null -o ProxyCommand=false",
+	})
+	view := ui.NewTester(app.view, 800, 530)
+	tab := app.workspace.active
+	pane := tab.activePaneNode()
+	waitForEnd := func(term *terminal.Terminal) {
+		t.Helper()
+		select {
+		case <-term.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("SSH did not exit")
+		}
+		view.Frame()
+		if !view.HasText("SSH 会话已结束 · 按 Enter 重连") {
+			t.Fatalf("missing reconnect prompt: %v", view.Texts())
+		}
+	}
+	old := pane.term
+	waitForEnd(old)
+	view.Key(ui.Shift, ui.KeyEnter)
+	if pane.term != old {
+		t.Fatal("Shift+Enter reconnected the pane")
+	}
+	view.Key(0, ui.KeyEnter)
+	if app.workspace.active != tab || tab.activePaneNode() != pane || pane.term == old || tab.term != pane.term {
+		t.Fatal("Enter did not replace the SSH terminal in the same pane")
+	}
+	next := pane.term
+	waitForEnd(next)
+	click(t, view, "重新连接")
+	if pane.term == next {
+		t.Fatal("Reconnect button did not retry the SSH session")
+	}
+}
+
 func TestSFTPCommand(t *testing.T) {
 	remote, err := (store.Entry{
 		Kind: store.Host, Name: "SFTP test", Host: "[fe80::1%en0]", User: "ops@example", Port: "02222",
@@ -1843,5 +1889,57 @@ func TestMinimalModeUI(t *testing.T) {
 	click(t, view, "新建终端")
 	if err := view.ChooseMenuItem("工作目录"); err == nil {
 		t.Fatal("connection tree entries should only appear in the new terminal menu in minimal mode")
+	}
+}
+
+func TestEntryFormAdvancedSSHSection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connections.json")
+	existing := store.Entry{
+		ID:                  "prod",
+		Kind:                store.Host,
+		Name:                "生产机",
+		Host:                "10.0.0.1",
+		ProxyJump:           "bastion",
+		ServerAliveInterval: 60,
+	}
+	app := &localTerm{
+		tree:      newTestTreeState(t, path, existing),
+		workspace: workspaceState{sidebar: 270},
+	}
+	view := ui.NewTester(app.view, 1080, 680)
+
+	// New host starts with advanced SSH options collapsed.
+	app.newEntry(store.Host, store.Entry{}, true)
+	view.Frame()
+	if app.modals.editor.advancedOpen {
+		t.Fatal("advanced SSH section should be collapsed by default for new host")
+	}
+	if view.HasText("跳板机 ProxyJump") {
+		t.Fatal("advanced SSH fields should be hidden while collapsed")
+	}
+
+	// Clicking the collapsible header expands the section.
+	click(t, view, "高级 SSH 选项")
+	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
+		t.Fatal("clicking advanced SSH header should expand the section")
+	}
+
+	// Validation error on a collapsed advanced field should automatically expand it.
+	app.modals.editor.entry.Name = "测试"
+	app.modals.editor.entry.Host = "10.0.0.2"
+	app.modals.editor.keepAliveInput = "not-a-number"
+	app.modals.editor.advancedOpen = false
+	view.Frame()
+	click(t, view, "保存")
+	if !app.modals.editor.advancedOpen || app.modals.editor.error == "" {
+		t.Fatalf("invalid advanced field should expand section and show error: open=%v err=%q", app.modals.editor.advancedOpen, app.modals.editor.error)
+	}
+	click(t, view, "取消")
+
+	// Editing an entry that already has advanced SSH fields opens expanded.
+	app.editEntry("prod")
+	view.Frame()
+	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
+		t.Fatal("editing a host with advanced SSH config should open with advanced section expanded")
 	}
 }
