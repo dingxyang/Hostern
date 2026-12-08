@@ -189,6 +189,45 @@ func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
 	}
 }
 
+func TestRecentConnectionRequiresDoubleClick(t *testing.T) {
+	app := &localTerm{
+		update: func(func()) {},
+		tree: newTestTreeState(t, "",
+			store.Entry{ID: "remote", Kind: store.Host, Name: "Recent server", Host: "server.example"},
+		),
+		settings:  settingsState{state: store.AppState{RecentConnections: []string{"remote"}}},
+		workspace: workspaceState{sidebar: 270},
+	}
+	app.tree.collapsedSections[1] = true // hide remote tree section so only the Recent row is shown
+	view := ui.NewTester(app.view, 900, 640)
+
+	rect, ok := view.Find("Recent server")
+	if !ok {
+		t.Fatal("recent connection row was not rendered")
+	}
+	x, y := rect.X+rect.W/2, rect.Y+rect.H/2
+
+	// Single click selects the entry without launching a session.
+	view.Press(x, y)
+	view.Release(x, y)
+	if len(app.workspace.tabs) != 0 {
+		t.Fatalf("single click on recent entry opened %d tabs, want 0", len(app.workspace.tabs))
+	}
+	if app.tree.selected != "remote" {
+		t.Fatalf("single click on recent entry selected %q, want %q", app.tree.selected, "remote")
+	}
+
+	// Completing the double-click launches the session on release.
+	view.Press(x, y)
+	if len(app.workspace.tabs) != 0 {
+		t.Fatalf("second press before release opened %d tabs, want 0", len(app.workspace.tabs))
+	}
+	view.Release(x, y)
+	if len(app.workspace.tabs) != 1 || app.workspace.tabs[0].entryID != "remote" {
+		t.Fatalf("double click on recent entry opened %d tabs, want 1 for %q", len(app.workspace.tabs), "remote")
+	}
+}
+
 func TestConnectionTreeUI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

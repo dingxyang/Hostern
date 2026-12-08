@@ -22,7 +22,6 @@ type updaterBridge struct {
 	setAutomaticChecks    func(bool)
 	automaticDownloads    func() bool
 	setAutomaticDownloads func(bool)
-	setPrereleases        func(bool)
 	lastCheck             func() time.Time
 	availableVersion      func() string
 	checkForUpdates       func()
@@ -40,7 +39,6 @@ func defaultUpdaterBridge() *updaterBridge {
 		setAutomaticChecks:    updater.SetAutomaticChecks,
 		automaticDownloads:    updater.AutomaticDownloads,
 		setAutomaticDownloads: updater.SetAutomaticDownloads,
-		setPrereleases:        mygo.Updater.SetPrereleases,
 		lastCheck:             updater.LastCheck,
 		availableVersion:      updater.AvailableVersion,
 		checkForUpdates:       updater.CheckForUpdates,
@@ -69,9 +67,6 @@ func (a *localTerm) initUpdates() {
 		a.updates.bridge = defaultUpdaterBridge()
 	}
 	b := a.updates.bridge
-	if b.setPrereleases != nil {
-		b.setPrereleases(a.settings.prefs.CheckPrereleases)
-	}
 	a.syncUpdateState()
 	if b.onChange != nil {
 		if a.updates.unsubChange != nil {
@@ -144,12 +139,6 @@ func (a *localTerm) setAutomaticDownloads(on bool) {
 	a.updates.automaticDownloads = on
 	if b := a.updates.bridge; b != nil && b.setAutomaticDownloads != nil {
 		b.setAutomaticDownloads(on)
-	}
-}
-
-func (a *localTerm) applyPrereleaseSetting(on bool) {
-	if b := a.updates.bridge; b != nil && b.setPrereleases != nil {
-		b.setPrereleases(on)
 	}
 }
 
@@ -354,16 +343,6 @@ func (a *localTerm) settingsUpdates(c *ui.Context) {
 			if autoDownload != a.updates.automaticDownloads {
 				a.setAutomaticDownloads(autoDownload)
 			}
-		})
-		settingsDivider(c)
-		ui.Row(c).MinHeight(50).Padding(8, 14).AlignItems(ui.Center).Gap(12).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, a.tr("接收预发布版本（Beta）", "Include prerelease versions (Beta)"))
-				ui.Text(c, a.tr("检查更新时包含 GitHub 上的预发布测试版本", "Check GitHub prereleases in addition to stable releases")).
-					FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
-			})
-			ui.Checkbox(c.Key("prereleases"), &a.settings.draft.CheckPrereleases, a.tr("启用", "Enable")).
-				Label(a.tr("启用预发布版本通道", "Enable prerelease channel"))
 		})
 	})
 }

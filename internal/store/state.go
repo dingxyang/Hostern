@@ -62,7 +62,6 @@ type Preferences struct {
 	AutoTitle           bool              `json:"autoTitle,omitempty"`
 	ConfirmCloseActive  bool              `json:"confirmCloseActive,omitempty"`
 	SkipStartupTerminal bool              `json:"skipStartupTerminal,omitempty"`
-	CheckPrereleases    bool              `json:"checkPrereleases,omitempty"`
 	Shortcuts           [5]string         `json:"shortcuts"`
 	Agents              []AgentConfig     `json:"agents,omitempty"`
 	AgentArguments      [2]string         `json:"agentArguments,omitzero"`

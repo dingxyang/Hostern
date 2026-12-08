@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -196,11 +197,165 @@ func (a *localTerm) connectionTreeMenu(m *ui.Menu, children map[string][]store.E
 	}
 }
 
+type agentArgPreset struct {
+	flag  string
+	group string
+	zh    string
+	en    string
+}
+
+var (
+	claudeArgPresets = []agentArgPreset{
+		{flag: "--permission-mode bypassPermissions", group: "permission-mode", zh: "跳过所有权限确认提示", en: "Bypass all permission prompts"},
+		{flag: "--permission-mode acceptEdits", group: "permission-mode", zh: "自动接受文件编辑修改", en: "Auto-accept file edits"},
+		{flag: "--permission-mode plan", group: "permission-mode", zh: "只读规划模式，不直接修改文件", en: "Read-only planning mode"},
+		{flag: "--dangerously-skip-permissions", group: "permission-mode", zh: "跳过所有权限检查（高风险）", en: "Skip all permission checks"},
+		{flag: "--continue", zh: "继续当前目录最近一次会话", en: "Continue the most recent conversation"},
+	}
+	codexArgPresets = []agentArgPreset{
+		{flag: "--full-auto", group: "approval", zh: "全自动模式（workspace-write + 失败时审批）", en: "Full auto mode (workspace-write + on-failure)"},
+		{flag: "--dangerously-bypass-approvals-and-sandbox", group: "approval", zh: "跳过所有审批与沙箱限制（高风险）", en: "Bypass all approvals and sandbox"},
+		{flag: "-s workspace-write", group: "sandbox", zh: "沙箱策略：允许写入当前工作区", en: "Sandbox policy: workspace-write"},
+		{flag: "-s read-only", group: "sandbox", zh: "沙箱策略：只读模式", en: "Sandbox policy: read-only"},
+		{flag: "--search", zh: "启用实时联网搜索", en: "Enable live web search"},
+	}
+	geminiArgPresets = []agentArgPreset{
+		{flag: "--yolo", group: "approval", zh: "自动批准所有工具调用", en: "Auto-approve all tool calls"},
+		{flag: "--approval-mode auto_edit", group: "approval", zh: "自动批准文件编辑操作", en: "Auto-approve edit tools"},
+		{flag: "--approval-mode plan", group: "approval", zh: "只读规划模式", en: "Read-only planning mode"},
+		{flag: "--sandbox", zh: "在沙箱环境中运行", en: "Run inside a sandbox"},
+		{flag: "--resume latest", zh: "继续最近一次会话", en: "Resume the latest session"},
+	}
+)
+
+func agentArgPresetsFor(ag store.AgentConfig) []agentArgPreset {
+	cmd := strings.ToLower(strings.TrimSpace(ag.Command))
+	if cmd != "" {
+		cmd = filepath.Base(cmd)
+		cmd = strings.TrimSuffix(cmd, ".exe")
+	}
+	switch cmd {
+	case "claude":
+		return claudeArgPresets
+	case "codex":
+		return codexArgPresets
+	case "gemini":
+		return geminiArgPresets
+	}
+	switch strings.ToLower(strings.TrimSpace(ag.ID)) {
+	case "claude":
+		return claudeArgPresets
+	case "codex":
+		return codexArgPresets
+	case "gemini":
+		return geminiArgPresets
+	}
+	return nil
+}
+
+func splitArgTokens(s string) []string {
+	var tokens []string
+	i, n := 0, len(s)
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		var quote byte
+		for i < n {
+			ch := s[i]
+			if quote != 0 {
+				if ch == '\\' && quote == '"' && i+1 < n {
+					i += 2
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				i++
+				continue
+			}
+			if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+				break
+			}
+			if ch == '\'' || ch == '"' {
+				quote = ch
+				i++
+				continue
+			}
+			if ch == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			i++
+		}
+		tokens = append(tokens, s[start:i])
+	}
+	return tokens
+}
+
+func containsArgTokenSeq(tokens, seq []string) bool {
+	if len(seq) == 0 || len(seq) > len(tokens) {
+		return false
+	}
+	for i := 0; i <= len(tokens)-len(seq); i++ {
+		if slices.Equal(tokens[i:i+len(seq)], seq) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeArgTokenSeq(tokens, seq []string) []string {
+	if len(seq) == 0 || len(seq) > len(tokens) {
+		return tokens
+	}
+	out := make([]string, 0, len(tokens))
+	for i := 0; i < len(tokens); {
+		if i+len(seq) <= len(tokens) && slices.Equal(tokens[i:i+len(seq)], seq) {
+			i += len(seq)
+			continue
+		}
+		out = append(out, tokens[i])
+		i++
+	}
+	return out
+}
+
+func hasAgentArgPreset(args, flag string) bool {
+	return containsArgTokenSeq(splitArgTokens(args), splitArgTokens(flag))
+}
+
+func toggleAgentArgPreset(args string, target agentArgPreset, all []agentArgPreset) string {
+	tokens := splitArgTokens(args)
+	targetTokens := splitArgTokens(target.flag)
+	if len(targetTokens) == 0 {
+		return strings.TrimSpace(args)
+	}
+	if containsArgTokenSeq(tokens, targetTokens) {
+		tokens = removeArgTokenSeq(tokens, targetTokens)
+		return strings.Join(tokens, " ")
+	}
+	if target.group != "" {
+		for _, p := range all {
+			if p.group == target.group {
+				tokens = removeArgTokenSeq(tokens, splitArgTokens(p.flag))
+			}
+		}
+	}
+	tokens = append(tokens, targetTokens...)
+	return strings.Join(tokens, " ")
+}
+
 func (a *localTerm) settingsAgents(c *ui.Context) {
 	a.ensureAgentProbes()
+	theme := c.Theme()
 	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Text(c, a.tr("自定义 AI Agent CLI 启动器、可执行路径、启动参数和环境变量。", "Configure AI Agent CLI launchers, custom paths, launch arguments, and environment variables.")).
-			TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
+			FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted).Grow(1).MinWidth(0)
 		ui.Button(c, a.tr("恢复预设", "Reset Presets")).OnClick(func() {
 			a.settings.draft.Agents = store.DefaultAgents()
 		})
@@ -215,28 +370,149 @@ func (a *localTerm) settingsAgents(c *ui.Context) {
 	for i := range a.settings.draft.Agents {
 		ag := &a.settings.draft.Agents[i]
 		key := c.Key(ag.ID + ":" + fmt.Sprint(i))
-		settingsSection(key, ag.Name, func() {
-			ui.Column(key).FillWidth().Gap(8).Padding(12, 14).Children(func() {
-				ui.Row(key).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.TextInput(key, &ag.Name).Label(a.tr("名称", "Name")).Placeholder(a.tr("显示名称", "Display name")).Width(150)
-					ui.TextInput(key, &ag.Command).Label(a.tr("命令", "Command")).Placeholder(a.tr("CLI 命令（如 codex）", "CLI command (e.g. codex)")).Grow(1).MinWidth(0)
-					ui.Button(key, a.tr("删除", "Delete")).TextColor(c.Theme().Danger).OnClick(func() {
-						deleteIdx = i
+		title := strings.TrimSpace(ag.Name)
+		if title == "" {
+			title = strings.TrimSpace(ag.Command)
+		}
+		if title == "" {
+			title = a.tr("未命名 Agent", "Untitled Agent")
+		}
+		resolved := a.probes.agentPaths[strings.TrimSpace(ag.Command)]
+		installed := a.probes.agentsProbed && resolved != "" && (ag.CustomPath == "" || ag.CustomPath == resolved)
+
+		ui.Column(key).FillWidth().Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
+			// Card header: title + detection status pill + delete action
+			ui.Row(key).FillWidth().Padding(9, 14).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(key, title).FontSize(interfaceTextSize(key, 13)).Bold().TextColor(theme.Text).SingleLine()
+				if a.probes.agentsProbed {
+					dotColor := theme.TextMuted
+					textColor := theme.TextMuted
+					bgColor := theme.Background
+					borderColor := theme.Border
+					status := a.tr("未找到命令", "Not found")
+					tip := ""
+					if installed {
+						dotColor = theme.Success
+						textColor = theme.Success
+						bgColor = theme.Surface.Mix(theme.Success, 0.12)
+						borderColor = theme.Surface.Mix(theme.Success, 0.30)
+						status = a.tr("已检测", "Installed")
+						tip = resolved
+					}
+					badge := ui.Row(key).Padding(2, 8).AlignItems(ui.Center).Gap(5).Radius(10).
+						Background(bgColor).Border(1, borderColor)
+					if tip != "" {
+						badge.Tooltip(tip)
+					}
+					badge.Children(func() {
+						ui.Box(key).Size(6, 6).Shrink(0).Radius(3).Background(dotColor)
+						ui.Text(key, status).FontSize(interfaceTextSize(key, 11)).TextColor(textColor).SingleLine()
+					})
+				}
+				ui.Spacer(key)
+				delBtn := ui.ButtonBase(key.Key("delete")).Height(26).Padding(0, 8).Radius(5).Center().
+					Label(a.tr("删除", "Delete")).Background(ui.Transparent).OnClick(func() {
+					deleteIdx = i
+				})
+				if delBtn.Hovered() {
+					delBtn.Background(theme.Surface.Mix(theme.Danger, 0.10))
+				}
+				delBtn.Children(func() {
+					ui.Text(key, a.tr("删除", "Delete")).FontSize(interfaceTextSize(key, 12)).TextColor(theme.Danger)
+				})
+			})
+			settingsDivider(key)
+
+			// Card body
+			ui.Column(key).FillWidth().Gap(10).Padding(12, 14).Children(func() {
+				// Row 1: Display Name & CLI Command
+				ui.Row(key).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
+					ui.Column(key).Width(176).Shrink(0).Gap(4).Children(func() {
+						ui.Text(key, a.tr("显示名称", "Display name")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+						ui.TextInput(key, &ag.Name).Label(a.tr("名称", "Name")).Placeholder(a.tr("显示名称", "Display name")).FillWidth()
+					})
+					ui.Column(key).Grow(1).MinWidth(0).Gap(4).Children(func() {
+						ui.Text(key, a.tr("CLI 命令", "CLI command")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+						ui.TextInput(key, &ag.Command).Label(a.tr("命令", "Command")).Placeholder(a.tr("CLI 命令（如 codex）", "CLI command (e.g. codex)")).FillWidth()
 					})
 				})
-				if a.probes.agentsProbed {
-					status := a.tr("未找到命令", "Not found")
-					if resolved := a.probes.agentPaths[strings.TrimSpace(ag.Command)]; resolved != "" && (ag.CustomPath == "" || ag.CustomPath == resolved) {
-						status = a.tr("已检测", "Installed")
+
+				// Row 2: Launch Arguments + Preset Chips
+				presets := agentArgPresetsFor(*ag)
+				ui.Column(key).FillWidth().Gap(5).Children(func() {
+					ui.Row(key).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Text(key, a.tr("启动参数", "Launch arguments")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+						ui.Spacer(key)
+						if strings.TrimSpace(ag.Arguments) != "" {
+							clearBtn := ui.ButtonBase(key.Key("clear-args")).Height(18).Padding(0, 6).Radius(4).Center().
+								Label(ag.Name + " " + a.tr("清空参数", "clear arguments")).Background(ui.Transparent).OnClick(func() {
+								ag.Arguments = ""
+							})
+							if clearBtn.Hovered() {
+								clearBtn.Background(theme.SurfaceHover)
+							}
+							clearBtn.Children(func() {
+								ui.Text(key, a.tr("清空", "Clear")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+							})
+						}
+					})
+					placeholder := a.tr("启动参数（可选）", "Launch arguments (optional)")
+					if len(presets) > 0 {
+						placeholder = a.tr("启动参数（可选，可点击下方预设快速切换）", "Launch arguments (optional, click presets below to toggle)")
 					}
-					ui.Text(key, status).FontSize(interfaceTextSize(c, 11)).TextColor(c.Theme().TextMuted)
-				}
-				ui.TextInput(key, &ag.CustomPath).Label(ag.Name + " " + a.tr("可执行路径", "executable path")).
-					Placeholder(a.tr("自定义可执行文件路径（可选，留空自动探测）", "Custom executable path (optional, auto-detected if blank)")).FillWidth()
-				ui.TextInput(key, &ag.Arguments).Label(ag.Name + " " + a.tr("启动参数", "launch arguments")).
-					Placeholder(a.tr("启动参数（可选）", "Launch arguments (optional)")).FillWidth()
-				ui.TextInput(key, &ag.Env).Label(ag.Name + " " + a.tr("环境变量", "environment variables")).
-					Placeholder(a.tr("环境变量 KEY=VALUE（可选）", "Environment KEY=VALUE (optional)")).FillWidth()
+					ui.TextInput(key, &ag.Arguments).Label(ag.Name + " " + a.tr("启动参数", "launch arguments")).
+						Placeholder(placeholder).FillWidth()
+					if len(presets) > 0 {
+						ui.Row(key).FillWidth().Wrap().AlignItems(ui.Center).GapX(6).GapY(6).Children(func() {
+							ui.Text(key, a.tr("常用预设", "Presets")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+							for _, preset := range presets {
+								p := preset
+								active := hasAgentArgPreset(ag.Arguments, p.flag)
+								chip := ui.ButtonBase(key.Key("preset:"+p.flag)).Height(24).Padding(0, 8).Radius(5).Center().
+									Label(ag.Name + " " + p.flag).Selected(active).Background(ui.Transparent).
+									Tooltip(a.tr(p.zh, p.en)).OnClick(func() {
+									ag.Arguments = toggleAgentArgPreset(ag.Arguments, p, presets)
+								})
+								textColor := theme.TextMuted
+								if active {
+									chip.Background(theme.Selection).Border(1, theme.Focus)
+									textColor = theme.Text
+								} else if chip.Hovered() {
+									chip.Background(theme.SurfaceHover).Border(1, theme.Border)
+									textColor = theme.Text
+								} else {
+									chip.Background(theme.Background).Border(1, theme.Border)
+								}
+								chip.Children(func() {
+									ui.Row(key).AlignItems(ui.Center).Gap(4).Children(func() {
+										prefix := "+"
+										prefixColor := theme.TextMuted
+										if active {
+											prefix = "✓"
+											prefixColor = theme.Focus
+										}
+										ui.Text(key, prefix).FontSize(interfaceTextSize(key, 11)).Bold().TextColor(prefixColor).SingleLine()
+										ui.Text(key, p.flag).FontSize(interfaceTextSize(key, 11)).TextColor(textColor).SingleLine()
+									})
+								})
+							}
+						})
+					}
+				})
+
+				// Row 3: Custom Executable Path & Environment Variables (2-column)
+				ui.Row(key).FillWidth().AlignItems(ui.Start).Gap(10).Children(func() {
+					ui.Column(key).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+						ui.Text(key, a.tr("自定义可执行路径（可选）", "Custom executable path (optional)")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+						ui.TextInput(key, &ag.CustomPath).Label(ag.Name + " " + a.tr("可执行路径", "executable path")).
+							Placeholder(a.tr("留空自动探测", "Auto-detected if blank")).FillWidth()
+					})
+					ui.Column(key).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+						ui.Text(key, a.tr("环境变量（可选）", "Environment variables (optional)")).FontSize(interfaceTextSize(key, 11)).TextColor(theme.TextMuted)
+						ui.TextInput(key, &ag.Env).Label(ag.Name + " " + a.tr("环境变量", "environment variables")).
+							Placeholder("KEY=VALUE").FillWidth()
+					})
+				})
 			})
 		})
 	}

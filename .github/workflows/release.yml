@@ -24,19 +24,13 @@ jobs:
       - name: Set version from tag
         shell: bash
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Expected a semver release tag like v0.1.0 or v0.1.0-beta.1"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a semver release tag like v0.1.0"
             exit 1
           fi
           version="${GITHUB_REF_NAME#v}"
           jq --arg version "$version" '.version = $version' mygo.json > mygo.release.json
           mv mygo.release.json mygo.json
-          if [[ "$version" == *-* ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-        id: version
 
       - uses: actions/setup-go@v7
         with:
@@ -86,21 +80,13 @@ jobs:
             fi
           done
 
-          prerelease="${{ steps.version.outputs.prerelease }}"
-          create_flags=(--verify-tag --draft --generate-notes)
-          edit_flags=(--draft=false)
-          if [[ "$prerelease" == "true" ]]; then
-            create_flags+=(--prerelease)
-            edit_flags+=(--prerelease)
-          fi
-
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
             if [[ "$draft" == false ]]; then
               echo "Release $tag is already published."
               exit 0
             fi
           else
-            gh release create "$tag" "${create_flags[@]}"
+            gh release create "$tag" --verify-tag --draft --generate-notes
           fi
           gh release upload "$tag" "${assets[@]}" --clobber
-          gh release edit "$tag" "${edit_flags[@]}"
+          gh release edit "$tag" --draft=false

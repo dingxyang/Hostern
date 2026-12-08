@@ -254,7 +254,6 @@ func (a *localTerm) saveSettings() {
 		a.applyViewMode(next.ViewMode)
 	}
 	a.settings.err = ""
-	a.applyPrereleaseSetting(next.CheckPrereleases)
 	if prevLang != next.Language {
 		a.applyAppLocale(next.Language)
 	}
@@ -348,7 +347,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 		settingsAgentsTab: {
 			a.tr("Agent", "Agents"),
 			a.tr("为新建终端菜单中的 AI CLI 配置默认启动参数。", "Configure default launch arguments for AI CLIs in the new terminal menu."),
-			"codex claude 启动 参数 launch arguments 路径 环境变量 gemini path env",
+			"codex claude 启动 参数 预设 launch arguments preset permission-mode 路径 环境变量 gemini path env",
 			a.settingsAgents,
 		},
 		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段和自动执行选项。", "Manage command snippets and automatic execution."), "命令 片段 自动执行 主机 quick command snippet auto execute host", a.settingsQuickCommands},
@@ -361,7 +360,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 		settingsUpdatesTab: {
 			a.tr("更新", "Updates"),
 			a.tr("通过 GitHub Releases 检查与管理应用自动更新。", "Check for updates and configure automatic updates via GitHub Releases."),
-			"更新 版本 github release beta 预发布 检查 自动 重启 update version check automatic prerelease",
+			"更新 版本 github release 检查 自动 重启 update version check automatic",
 			a.settingsUpdates,
 		},
 	}

@@ -274,9 +274,29 @@ func (a *localTerm) recentConnectionRows(c *ui.Context) {
 		key := c.Key(entry.ID)
 		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
 			Padding(0, 8, 0, 6).Justify(ui.Start).AlignItems(ui.Center).
-			Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name).
-			OnClick(func() { a.launch(entry) })
-		if btn.Hovered() {
+			Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name)
+		if btn.Shortcut(0, ui.KeyEnter) {
+			a.launch(entry)
+		}
+		pressKey := "recent:" + entry.ID
+		if btn.DoubleClicked() {
+			a.tree.doublePress = pressKey
+		}
+		clicked := btn.Clicked()
+		if a.tree.doublePress == pressKey && (clicked || !btn.Pressed()) {
+			a.tree.doublePress = ""
+			if clicked {
+				a.launch(entry)
+			}
+		}
+		if clicked {
+			a.selectConnection(c, entry.ID)
+		}
+		selected := entry.ID == a.tree.selected
+		btn.Selected(selected)
+		if selected {
+			btn.Background(theme.Selection).TextColor(theme.Text)
+		} else if btn.Hovered() {
 			btn.Background(theme.SurfaceHover)
 		}
 		btn.Children(func() {

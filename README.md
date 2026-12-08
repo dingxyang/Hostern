@@ -68,9 +68,9 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-GitHub Actions 从标签读取版本（支持正式版 `v0.1.0` 和预发布版 `v0.2.0-beta.1`），通过测试和静态检查后，为 Apple Silicon 和 Intel 构建 DMG 和已签名的更新包，直接上传到同一条 GitHub Release。两种架构的文件全部上传成功后，工作流会自动公开该 Release（预发布标签会自动标记为 Prerelease，不影响正式版用户）。
+GitHub Actions 从标签读取版本（如 `v0.1.0`），通过测试和静态检查后，为 Apple Silicon 和 Intel 构建 DMG 和已签名的更新包，直接上传到同一条 GitHub Release。两种架构的文件全部上传成功后，工作流会自动公开该 Release。
 
-从 Release 安装的版本会在后台检查更新，也可以在「设置 → 更新」、快速启动器（`⌘K`）或 macOS 的 Hostern 菜单中手动检查与配置自动更新及 Beta 预发布通道。早于更新功能的构建需要先从 Release 手动安装一次。
+从 Release 安装的版本会在后台检查更新，也可以在「设置 → 更新」、快速启动器（`⌘K`）或 macOS 的 Hostern 菜单中手动检查与配置自动更新。早于更新功能的构建需要先从 Release 手动安装一次。
 
 ## 致谢
 

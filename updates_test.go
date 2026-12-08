@@ -68,7 +68,7 @@ func TestFormatVersionLabel(t *testing.T) {
 		{"   ", "dev"},
 		{"0.1.0", "v0.1.0"},
 		{"v0.2.0", "v0.2.0"},
-		{"V1.0.0-beta.1", "V1.0.0-beta.1"},
+		{"V1.0.0", "V1.0.0"},
 	}
 	for _, tc := range cases {
 		if got := formatVersionLabel(tc.in); got != tc.want {
@@ -81,7 +81,6 @@ func TestUpdatesBridgeLifecycleAndUI(t *testing.T) {
 	var (
 		autoChecks    = true
 		autoDownloads = false
-		prereleases   = false
 		available     = ""
 		lastCheck     = time.Date(2026, 12, 2, 10, 30, 0, 0, time.Local)
 		checkCalls    = 0
@@ -106,7 +105,6 @@ func TestUpdatesBridgeLifecycleAndUI(t *testing.T) {
 				setAutomaticChecks:    func(v bool) { autoChecks = v },
 				automaticDownloads:    func() bool { return autoDownloads },
 				setAutomaticDownloads: func(v bool) { autoDownloads = v },
-				setPrereleases:        func(v bool) { prereleases = v },
 				lastCheck:             func() time.Time { return lastCheck },
 				availableVersion:      func() string { return available },
 				checkForUpdates:       func() { checkCalls++ },
@@ -120,9 +118,6 @@ func TestUpdatesBridgeLifecycleAndUI(t *testing.T) {
 
 	if !app.updates.enabled || app.updates.currentVersion != "0.1.0" || !app.updates.automaticChecks {
 		t.Fatalf("unexpected initial update state: %+v", app.updates)
-	}
-	if prereleases {
-		t.Fatal("expected prereleases false initially")
 	}
 
 	view := ui.NewTester(app.view, 920, 620)
@@ -141,7 +136,7 @@ func TestUpdatesBridgeLifecycleAndUI(t *testing.T) {
 		t.Fatalf("checkForUpdates calls = %d, want 1", checkCalls)
 	}
 
-	// Toggle automatic check, automatic download, and prereleases.
+	// Toggle automatic check and automatic download.
 	click(t, view, "启用自动检查更新")
 	if autoChecks {
 		t.Fatal("expected autoChecks to be toggled off")
@@ -150,19 +145,7 @@ func TestUpdatesBridgeLifecycleAndUI(t *testing.T) {
 	if !autoDownloads {
 		t.Fatal("expected autoDownloads to be toggled on")
 	}
-	click(t, view, "启用预发布版本通道")
 	click(t, view, "保存")
-
-	if !prereleases {
-		t.Fatal("expected SetPrereleases(true) after saving settings")
-	}
-	loaded, err := store.LoadPreferences(settingsPath, defaultInterfaceSizeString())
-	if err != nil {
-		t.Fatalf("LoadPreferences: %v", err)
-	}
-	if !loaded.CheckPrereleases {
-		t.Fatal("expected CheckPrereleases persisted in settings.json")
-	}
 
 	// Simulate background check discovering a new version.
 	available = "0.2.0"
