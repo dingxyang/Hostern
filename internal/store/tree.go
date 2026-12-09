@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,8 @@ type Entry struct {
 	ExtraSSHArgs        string    `json:"extraSshArgs,omitempty"`
 	Path                string    `json:"path,omitempty"`
 	StartupCommand      string    `json:"startupCommand,omitempty"`
+	ProxyURL            string    `json:"proxyUrl,omitempty"`
+	NoProxy             string    `json:"noProxy,omitempty"`
 	InProjects          bool      `json:"inProjects,omitempty"`
 	HiddenInProjects    bool      `json:"hiddenInProjects,omitempty"`
 	ProjectTitle        string    `json:"projectTitle,omitempty"`
@@ -69,8 +72,12 @@ func (e Entry) Validated() (Entry, error) {
 	}
 	if e.Kind == Category || strings.TrimSpace(e.StartupCommand) == "" {
 		e.StartupCommand = ""
-	} else if strings.ContainsAny(e.StartupCommand, "\r\n\x00") {
-		return e, &ValidationError{Code: ErrStartupCommandSingleLine, Field: "startupCommand"}
+	} else {
+		if strings.ContainsRune(e.StartupCommand, '\x00') {
+			return e, &ValidationError{Code: ErrStartupCommandInvalid, Field: "startupCommand"}
+		}
+		e.StartupCommand = strings.ReplaceAll(e.StartupCommand, "\r\n", "\n")
+		e.StartupCommand = strings.ReplaceAll(e.StartupCommand, "\r", "\n")
 	}
 	if e.Kind != Host {
 		e.IdentityFile = ""
@@ -78,6 +85,9 @@ func (e Entry) Validated() (Entry, error) {
 		e.ServerAliveInterval = 0
 		e.PortForwards = ""
 		e.ExtraSSHArgs = ""
+	}
+	if e.Kind != Local {
+		e.ProxyURL, e.NoProxy = "", ""
 	}
 	switch e.Kind {
 	case Category:
@@ -87,6 +97,13 @@ func (e Entry) Validated() (Entry, error) {
 			return e, err
 		}
 		e.Host, e.User, e.Port = "", "", ""
+		e.ProxyURL, e.NoProxy = strings.TrimSpace(e.ProxyURL), strings.TrimSpace(e.NoProxy)
+		if e.ProxyURL != "" && !validProxyURL(e.ProxyURL) {
+			return e, &ValidationError{Code: ErrLocalProxyURLInvalid, Field: "proxyUrl"}
+		}
+		if strings.ContainsFunc(e.NoProxy, unicode.IsControl) {
+			return e, &ValidationError{Code: ErrLocalProxyBypassInvalid, Field: "noProxy"}
+		}
 	case Host:
 		e.Path = ""
 		e.IdentityFile = strings.TrimSpace(e.IdentityFile)
@@ -137,6 +154,28 @@ func (e Entry) Validated() (Entry, error) {
 		return e, &ValidationError{Code: ErrUnknownEntryKind, Field: "kind"}
 	}
 	return e, nil
+}
+
+func validProxyURL(value string) bool {
+	if strings.ContainsFunc(value, unicode.IsSpace) || strings.ContainsFunc(value, unicode.IsControl) {
+		return false
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || (u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.ContainsAny(value, "?#") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return false
+		}
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
 }
 
 func CheckDirectory(path string) error {

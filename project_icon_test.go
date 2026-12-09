@@ -67,6 +67,7 @@ func TestLocalProjectIcon(t *testing.T) {
 	if err := view.ChooseMenuItem("编辑配置"); err != nil {
 		t.Fatal(err)
 	}
+	click(t, view, "项目页签")
 	click(t, view, "移除本地图标")
 	click(t, view, "保存")
 	entries, err = store.LoadEntries(storePath)

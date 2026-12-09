@@ -29,6 +29,17 @@ func click(t *testing.T, view *ui.Tester, label string) {
 	}
 }
 
+func tabTo(t *testing.T, view *ui.Tester, label string) {
+	t.Helper()
+	for range 15 {
+		if view.Focused(label) {
+			return
+		}
+		view.Key(0, ui.KeyTab)
+	}
+	t.Fatalf("could not focus %q using Tab", label)
+}
+
 func newTestTreeState(t *testing.T, storePath string, entries ...store.Entry) treeState {
 	t.Helper()
 	tr, err := store.NewTree(entries)
@@ -268,14 +279,15 @@ func TestConnectionTreeUI(t *testing.T) {
 	view.Type("测试机")
 	view.Key(0, ui.KeyTab)
 	view.Type("dev")
-	for range 3 {
-		view.Key(0, ui.KeyTab)
-	}
-	view.Type("tmux attach")
 	click(t, view, "从 ~/.ssh 选择")
 	if err := view.ChooseMenuItem("work key"); err != nil {
 		t.Fatal(err)
 	}
+	click(t, view, "启动命令")
+	tabTo(t, view, "启动命令（可选）")
+	view.Type("pwd")
+	view.Key(0, ui.KeyEnter)
+	view.Type("tmux attach")
 	click(t, view, "保存")
 	entries = app.tree.entries()
 	if len(entries) != 2 || entries[1].Parent != group.ID || entries[1].Host != "dev" {
@@ -289,7 +301,7 @@ func TestConnectionTreeUI(t *testing.T) {
 	view.Type("内网主机")
 	click(t, view, "保存")
 	saved, err := store.LoadEntries(path)
-	if err != nil || len(saved) != 2 || saved[1].Name != "内网主机" || saved[1].StartupCommand != "tmux attach" || saved[1].IdentityFile != "~/.ssh/work key" || saved[1].Parent != group.ID {
+	if err != nil || len(saved) != 2 || saved[1].Name != "内网主机" || saved[1].StartupCommand != "pwd\ntmux attach" || saved[1].IdentityFile != "~/.ssh/work key" || saved[1].Parent != group.ID {
 		t.Fatalf("edited tree did not persist: %+v, %v", saved, err)
 	}
 	click(t, view, "＋ 新建")
@@ -305,13 +317,21 @@ func TestConnectionTreeUI(t *testing.T) {
 	view.Key(0, ui.KeyTab)
 	workdir := t.TempDir()
 	view.Type(workdir)
-	view.Key(0, ui.KeyTab)
-	view.Key(0, ui.KeyTab)
+	click(t, view, "启动命令")
+	tabTo(t, view, "启动命令（可选）")
 	view.Type("pwd")
+	view.Key(0, ui.KeyEnter)
+	view.Type("ls")
+	click(t, view, "网络代理")
+	tabTo(t, view, "代理地址（可选）")
+	view.Type("http://127.0.0.1:7890")
+	view.Key(0, ui.KeyTab)
+	view.Type("localhost,127.0.0.1")
 	click(t, view, "放在根层")
 	click(t, view, "保存")
 	entries = app.tree.entries()
-	if len(entries) != 4 || entries[3].Parent != "" || entries[3].Path != workdir || entries[3].StartupCommand != "pwd" {
+	if len(entries) != 4 || entries[3].Parent != "" || entries[3].Path != workdir || entries[3].StartupCommand != "pwd\nls" ||
+		entries[3].ProxyURL != "http://127.0.0.1:7890" || entries[3].NoProxy != "localhost,127.0.0.1" {
 		t.Fatalf("root work directory was not saved: %+v, form = %+v", entries, app.modals.editor)
 	}
 	deleteGroup := func() {
@@ -346,7 +366,8 @@ func TestSSHCommand(t *testing.T) {
 	if got := remote.SSHCommand(); !slices.Equal(got, want) {
 		t.Fatalf("SSH argv = %q, want %q", got, want)
 	}
-	remote.StartupCommand = `printf '%s\n' "$HOME"; exit 7`
+	remote.StartupCommand = `printf '%s\n' "$HOME"
+exit 7`
 	if got := remote.SSHCommand(); !slices.Equal(got, append(want, remote.StartupCommand)) {
 		t.Fatalf("SSH argv did not preserve the remote shell command: %q", got)
 	}
@@ -438,10 +459,19 @@ func TestLocalStartupCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("LOCALTERM_STARTUP_EXPECTED_DIR", dir)
-	term, err := newTerminal(store.Entry{
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+	app := &localTerm{}
+	term, err := app.newTerminalFor(store.Entry{
 		Kind: store.Local, Name: "Startup test", Path: dir,
-		StartupCommand: `test "$(pwd -P)" = "$LOCALTERM_STARTUP_EXPECTED_DIR" && printf 'startup-ok\n' && exit 7`,
-	}, terminal.Font{}, nil)
+		ProxyURL: "socks5h://127.0.0.1:7890", NoProxy: "localhost,.example.test",
+		StartupCommand: `set -e
+test "$(pwd -P)" = "$LOCALTERM_STARTUP_EXPECTED_DIR"
+test "$HTTP_PROXY" = "socks5h://127.0.0.1:7890"
+test "$http_proxy" = "$HTTP_PROXY"
+test "$no_proxy" = "localhost,.example.test"
+printf 'startup-ok\n'
+exit 7`,
+	}, nil, nil, terminal.Font{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1111,7 +1141,7 @@ func TestLocalizedErrors(t *testing.T) {
 		&store.ValidationError{Code: store.ErrNameSingleLine},
 		&store.ValidationError{Code: store.ErrProjectTitleSingleLine},
 		&store.ValidationError{Code: store.ErrProjectIconInvalid},
-		&store.ValidationError{Code: store.ErrStartupCommandSingleLine},
+		&store.ValidationError{Code: store.ErrStartupCommandInvalid},
 		&store.ValidationError{Code: store.ErrIdentityFilePath},
 		&store.ValidationError{Code: store.ErrSSHHostInvalid},
 		&store.ValidationError{Code: store.ErrSSHUserInvalid},
@@ -1698,12 +1728,8 @@ func TestProjectViewUI(t *testing.T) {
 	if err := view.ChooseMenuItem("编辑配置"); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 7 && !view.Focused("项目页签文字"); i++ {
-		view.Key(0, ui.KeyTab)
-	}
-	if !view.Focused("项目页签文字") {
-		t.Fatal("project title field is not reachable by keyboard")
-	}
+	click(t, view, "项目页签")
+	tabTo(t, view, "项目页签文字")
 	view.Type("Deploy")
 	view.Key(0, ui.KeyTab)
 	if !view.Focused("项目图标") {
@@ -1931,54 +1957,47 @@ func TestMinimalModeUI(t *testing.T) {
 	}
 }
 
-func TestEntryFormAdvancedSSHSection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "connections.json")
+func TestConnectionEditorSections(t *testing.T) {
 	existing := store.Entry{
-		ID:                  "prod",
-		Kind:                store.Host,
-		Name:                "生产机",
-		Host:                "10.0.0.1",
-		ProxyJump:           "bastion",
-		ServerAliveInterval: 60,
+		ID: "remote", Kind: store.Host, Name: "Remote", Host: "example.test",
+		ProxyJump: "bastion", ServerAliveInterval: 60,
 	}
 	app := &localTerm{
-		tree:      newTestTreeState(t, path, existing),
+		tree:      newTestTreeState(t, "", existing),
 		workspace: workspaceState{sidebar: 270},
 	}
 	view := ui.NewTester(app.view, 1080, 680)
-
-	// New host starts with advanced SSH options collapsed.
-	app.newEntry(store.Host, store.Entry{}, true)
+	app.editEntry(existing.ID)
 	view.Frame()
-	if app.modals.editor.advancedOpen {
-		t.Fatal("advanced SSH section should be collapsed by default for new host")
+	if app.modals.editor.page != connectionGeneral || view.HasText("跳板机 ProxyJump") {
+		t.Fatal("editing should start on general settings")
 	}
-	if view.HasText("跳板机 ProxyJump") {
-		t.Fatal("advanced SSH fields should be hidden while collapsed")
+	click(t, view, "网络代理")
+	if app.modals.editor.page != connectionProxy || !view.HasText("跳板机 ProxyJump") ||
+		app.modals.editor.entry.ProxyJump != "bastion" || app.modals.editor.keepAliveInput != "60" {
+		t.Fatal("network proxy page should display existing SSH settings")
 	}
-
-	// Clicking the collapsible header expands the section.
-	click(t, view, "高级 SSH 选项")
-	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
-		t.Fatal("clicking advanced SSH header should expand the section")
-	}
-
-	// Validation error on a collapsed advanced field should automatically expand it.
-	app.modals.editor.entry.Name = "测试"
-	app.modals.editor.entry.Host = "10.0.0.2"
 	app.modals.editor.keepAliveInput = "not-a-number"
-	app.modals.editor.advancedOpen = false
-	view.Frame()
+	click(t, view, "隧道配置")
+	if !view.HasText("端口转发（每行一条）") || view.HasText("跳板机 ProxyJump") {
+		t.Fatal("tunnel page should only show tunnel fields")
+	}
 	click(t, view, "保存")
-	if !app.modals.editor.advancedOpen || app.modals.editor.error == "" {
-		t.Fatalf("invalid advanced field should expand section and show error: open=%v err=%q", app.modals.editor.advancedOpen, app.modals.editor.error)
+	if app.modals.editor.page != connectionGeneral || app.modals.editor.error == "" {
+		t.Fatal("invalid keep-alive should return to its page and show an error")
 	}
 	click(t, view, "取消")
 
-	// Editing an entry that already has advanced SSH fields opens expanded.
-	app.editEntry("prod")
+	app.newEntry(store.Local, store.Entry{}, true)
 	view.Frame()
-	if !app.modals.editor.advancedOpen || !view.HasText("跳板机 ProxyJump") {
-		t.Fatal("editing a host with advanced SSH config should open with advanced section expanded")
+	if view.HasText("隧道配置") || !view.HasText("启动命令") || !view.HasText("网络代理") {
+		t.Fatal("local directory should show startup and proxy pages, without SSH tunnels")
+	}
+	app.modals.editor.entry.Name = "Local"
+	app.modals.editor.entry.Path = t.TempDir()
+	app.modals.editor.entry.ProxyURL = "file:///tmp/example"
+	click(t, view, "保存")
+	if app.modals.editor.page != connectionProxy || !view.HasText("代理地址（可选）") || app.modals.editor.error == "" {
+		t.Fatal("invalid local proxy should return to its page and show an error")
 	}
 }

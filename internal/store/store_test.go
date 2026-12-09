@@ -142,8 +142,9 @@ func TestTreeValidationErrors(t *testing.T) {
 
 func TestEntryValidation(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := (Entry{Kind: Local, Name: "OK", Path: dir}).Validated(); err != nil {
-		t.Fatalf("valid local entry failed: %v", err)
+	local, err := (Entry{Kind: Local, Name: "OK", Path: dir, StartupCommand: "pwd\r\n  ls"}).Validated()
+	if err != nil || local.StartupCommand != "pwd\n  ls" {
+		t.Fatalf("local startup command = %q, err = %v", local.StartupCommand, err)
 	}
 
 	file := filepath.Join(dir, "file.txt")
@@ -160,7 +161,7 @@ func TestEntryValidation(t *testing.T) {
 		{"multiline name", Entry{Kind: Category, Name: "a\nb"}, ErrNameSingleLine},
 		{"multiline project title", Entry{Kind: Category, Name: "a", ProjectTitle: "a\nb"}, ErrProjectTitleSingleLine},
 		{"long project icon", Entry{Kind: Category, Name: "a", ProjectIcon: "1234567890123"}, ErrProjectIconInvalid},
-		{"multiline startup", Entry{Kind: Host, Name: "a", Host: "h", StartupCommand: "a\nb"}, ErrStartupCommandSingleLine},
+		{"NUL in startup command", Entry{Kind: Host, Name: "a", Host: "h", StartupCommand: "a\nb\x00"}, ErrStartupCommandInvalid},
 		{"relative key", Entry{Kind: Host, Name: "a", Host: "h", IdentityFile: "id_rsa"}, ErrIdentityFilePath},
 		{"invalid host", Entry{Kind: Host, Name: "a", Host: "user@h"}, ErrSSHHostInvalid},
 		{"invalid user", Entry{Kind: Host, Name: "a", Host: "h", User: "bad user"}, ErrSSHUserInvalid},

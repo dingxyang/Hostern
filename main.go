@@ -55,7 +55,7 @@ type editor struct {
 	add            bool
 	open           bool
 	atRoot         bool
-	advancedOpen   bool
+	page           connectionPage
 	picking        bool
 	focusName      bool
 	error          string
@@ -464,7 +464,6 @@ func (a *localTerm) editEntry(id string) {
 				keepAliveInput: keepAlive,
 				projectBitmap:  a.tree.projectBitmap(e),
 				open:           true,
-				advancedOpen:   e.ProxyJump != "" || e.ServerAliveInterval > 0 || e.PortForwards != "" || e.ExtraSSHArgs != "",
 			}
 			if e.Kind == store.Host {
 				a.ensureSSHIdentities()
@@ -588,7 +587,7 @@ func (a *localTerm) saveEditor(form *editor) {
 				if parseErr != nil || sec < 0 || sec > 86400 {
 					return func() {
 						a.tree.savingEntries = false
-						form.advancedOpen = true
+						form.page = connectionGeneral
 						form.error = a.formatError(&store.ValidationError{Code: store.ErrSSHKeepAliveInvalid, Field: "serverAliveInterval"})
 					}
 				}
@@ -598,10 +597,10 @@ func (a *localTerm) saveEditor(form *editor) {
 		e, err := draft.Validated()
 		if err != nil {
 			var ve *store.ValidationError
-			openAdvanced := errors.As(err, &ve) && (ve.Field == "proxyJump" || ve.Field == "serverAliveInterval" || ve.Field == "portForwards" || ve.Field == "extraSshArgs")
+			hasField := errors.As(err, &ve)
 			return func() {
-				if openAdvanced {
-					form.advancedOpen = true
+				if hasField {
+					form.showField(ve.Field)
 				}
 				a.tree.savingEntries, form.error = false, a.formatError(err)
 			}
@@ -672,20 +671,6 @@ func (a *localTerm) deleteEntry(id string) error {
 	a.tree.selected = ""
 	a.syncProject()
 	return nil
-}
-
-func newTerminal(e store.Entry, font terminal.Font, theme *terminal.Theme) (*terminal.Terminal, error) {
-	e, err := e.Validated()
-	if err != nil {
-		return nil, err
-	}
-	options := terminal.Options{Theme: theme, Dir: e.Path, Font: font}
-	if e.Kind == store.Host {
-		options.Command = e.SSHCommand()
-	} else {
-		options.StartupCommand = e.StartupCommand
-	}
-	return terminal.New(options)
 }
 
 func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, font terminal.Font, theme *terminal.Theme) (*terminal.Terminal, error) {
@@ -762,6 +747,7 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 		}
 	} else {
 		options.StartupCommand = e.StartupCommand
+		options.Env = localProxyEnv(e)
 	}
 	termRef, err = terminal.New(options)
 	return termRef, err

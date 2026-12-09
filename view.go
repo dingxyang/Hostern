@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -756,10 +755,12 @@ func (a *localTerm) entrySubtitle(kind store.EntryKind) string {
 func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 	open := form.open
 	theme := c.Theme()
-	modalWidth := float32(480)
-	if form.entry.Kind == store.Category && (!form.add || form.fixedKind) {
+	modalWidth := float32(640)
+	if form.entry.Kind == store.Category {
 		modalWidth = 400
 	}
+	windowWidth, _ := c.Size()
+	modalWidth = max(0, min(modalWidth, windowWidth-theme.Space(20)))
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(modalWidth).MinHeight(0).Shrink(1).Disabled(a.tree.savingEntries).Children(func() {
 			title := a.tr("新建条目", "New connection")
@@ -780,7 +781,7 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 						settingsSegmented(c, func() {
 							for _, kind := range []store.EntryKind{store.Category, store.Host, store.Local} {
 								settingsSegmentButton(c.Key(kind), a.kindLabel(kind), form.entry.Kind == kind, func() {
-									form.entry.Kind, form.error, form.focusName = kind, "", true
+									form.entry.Kind, form.error, form.focusName, form.page = kind, "", true, connectionGeneral
 									if kind == store.Host {
 										a.ensureSSHIdentities()
 									}
@@ -803,166 +804,7 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 			})
 			ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
 
-			// Scrollable body
-			ui.Scroll(c).MinHeight(0).Shrink(1).Children(func() {
-				ui.Column(c).FillWidth().Padding(10, 0).Gap(10).Children(func() {
-					basicTitle := a.tr("基本信息", "Basic info")
-					if form.entry.Kind == store.Host {
-						basicTitle = a.tr("连接信息", "Connection")
-					}
-					formCard(c, basicTitle, func() {
-						name := formInput(c, a.tr("名称", "Name"), &form.entry.Name, a.tr("显示在连接树中", "Shown in the sidebar")).AutoFocus()
-						if form.focusName {
-							name.Focus()
-							form.focusName = false
-						}
-						switch form.entry.Kind {
-						case store.Host:
-							ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-								ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-									formInput(c, a.tr("SSH 别名或主机地址", "SSH alias or host"), &form.entry.Host, a.tr("例如 dev 或 server.example.com", "e.g. dev or server.example.com"))
-								})
-								ui.Column(c).Width(96).Shrink(0).Children(func() {
-									formInput(c, a.tr("端口", "Port"), &form.entry.Port, "22")
-								})
-							})
-							formInput(c, a.tr("用户名（可选）", "Username (optional)"), &form.entry.User, a.tr("留空时使用 SSH 配置", "Uses SSH config if blank"))
-						case store.Local:
-							ui.Column(c).FillWidth().Gap(4).Children(func() {
-								ui.Text(c, a.tr("工作目录", "Working directory")).FontSize(interfaceTextSize(c, 12)).Bold()
-								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.TextInput(c, &form.entry.Path).Label(a.tr("工作目录", "Working directory")).Placeholder("/Users/…").Grow(1).MinWidth(0)
-									browse := a.tr("选择…", "Browse…")
-									if form.picking {
-										browse = a.tr("正在打开…", "Opening…")
-									}
-									ui.Button(c, browse).Disabled(form.picking || a.tree.savingEntries).OnClick(func() { a.pickDirectory(form) })
-								})
-							})
-							formInput(c, a.tr("启动命令（可选）", "Startup command (optional)"), &form.entry.StartupCommand, a.tr("在本地工作目录中执行", "Run in the local working directory"))
-						}
-					})
-
-					if form.entry.Kind == store.Host {
-						formCard(c, a.tr("会话与认证", "Session & authentication"), func() {
-							formInput(c, a.tr("启动命令（可选）", "Startup command (optional)"), &form.entry.StartupCommand, a.tr("连接后在远程主机上执行", "Run on the remote host after connecting"))
-							a.ensureSSHIdentities()
-							label := a.tr("SSH 私钥（可选）", "SSH private key (optional)")
-							ui.Column(c).FillWidth().Gap(4).Children(func() {
-								ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
-								ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-									ui.TextInput(c, &form.entry.IdentityFile).Label(label).Grow(1).MinWidth(0).
-										Placeholder(a.tr("留空时使用 SSH 默认认证", "Uses default SSH authentication if blank"))
-									ui.Button(c, a.tr("从 ~/.ssh 选择", "Choose from ~/.ssh")).Menu(func(m *ui.Menu) {
-										if m.Item(a.tr("使用默认认证", "Use default authentication")).Checked(form.entry.IdentityFile == "").Chosen() {
-											form.entry.IdentityFile = ""
-											return
-										}
-										names := a.probes.sshIdentities
-										if len(names) == 0 {
-											m.Item(a.tr("未找到 SSH 私钥", "No SSH private keys found")).Disabled(true)
-										}
-										for _, name := range names {
-											path := "~/.ssh/" + name
-											if m.Item(name).Checked(form.entry.IdentityFile == path).Chosen() {
-												form.entry.IdentityFile = path
-											}
-										}
-									})
-								})
-								ui.Text(c, a.tr("留空时使用 ~/.ssh/config 或 SSH Agent；密码认证在连接后输入。", "Leave blank for ~/.ssh/config or SSH Agent; password prompts appear in the terminal.")).
-									FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
-							})
-						})
-					}
-
-					if a.workspace.projectView && form.entry.IsProject() {
-						formCard(c, a.tr("项目外观", "Project appearance"), func() {
-							ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-								ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-									formInput(c, a.tr("项目页签文字", "Project tab title"), &form.entry.ProjectTitle, a.tr("默认使用配置名称", "Defaults to configuration name"))
-								})
-								ui.Column(c).Width(104).Shrink(0).Children(func() {
-									formInput(c, a.tr("项目图标", "Project icon"), &form.entry.ProjectIcon, a.tr("例如 📁", "e.g. 📁"))
-								})
-							})
-							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								if bitmap := form.projectBitmap; bitmap != nil {
-									ui.Image(c, bitmap).Size(24, 24).Fit(ui.Contain)
-								}
-								ui.Button(c, a.tr("选择本地图标…", "Choose local icon…")).Disabled(form.picking).
-									OnClick(func() { a.pickProjectIcon(form) })
-								if form.entry.ProjectImage != "" {
-									ui.Button(c, a.tr("移除本地图标", "Remove local icon")).Disabled(form.picking).OnClick(func() {
-										form.entry.ProjectImage, form.projectBitmap, form.error = "", nil, ""
-									})
-								}
-							})
-						})
-					}
-
-					if form.entry.Kind == store.Host {
-						ui.Column(c).FillWidth().Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-							toggle := ui.ButtonBase(c.Key("advanced-ssh")).FillWidth().Height(38).PaddingX(14).
-								Justify(ui.Start).AlignItems(ui.Center).Gap(8).Radius(8).
-								Label(a.tr("高级 SSH 选项", "Advanced SSH options")).Background(ui.Transparent).
-								OnClick(func() { form.advancedOpen = !form.advancedOpen })
-							if toggle.Hovered() {
-								toggle.Background(theme.SurfaceHover)
-							}
-							toggle.Children(func() {
-								arrow := "▸"
-								if form.advancedOpen {
-									arrow = "▾"
-								}
-								ui.Text(c, arrow).Width(12).FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
-								ui.Text(c, a.tr("高级 SSH 选项", "Advanced SSH options")).FontSize(interfaceTextSize(c, 12)).Bold()
-								ui.Spacer(c)
-								if !form.advancedOpen {
-									summary := a.tr("跳板机、保活、端口转发、附加参数", "ProxyJump, keep-alive, forwards, extra args")
-									configured := 0
-									if strings.TrimSpace(form.entry.ProxyJump) != "" {
-										configured++
-									}
-									if strings.TrimSpace(form.keepAliveInput) != "" {
-										configured++
-									}
-									if strings.TrimSpace(form.entry.PortForwards) != "" {
-										configured++
-									}
-									if strings.TrimSpace(form.entry.ExtraSSHArgs) != "" {
-										configured++
-									}
-									if configured > 0 {
-										summary = fmt.Sprintf(a.tr("已配置 %d 项", "%d configured"), configured)
-									}
-									ui.Text(c, summary).
-										FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted).SingleLine()
-								}
-							})
-							if form.advancedOpen {
-								ui.Box(c).Height(1).FillWidth().Background(theme.Border)
-								ui.Column(c).FillWidth().Padding(12, 14).Gap(10).Children(func() {
-									ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-										ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-											formInput(c, a.tr("跳板机 ProxyJump", "ProxyJump"), &form.entry.ProxyJump, a.tr("例如 bastion 或 user@jump:22", "e.g. bastion or user@jump:22"))
-										})
-										ui.Column(c).Width(120).Shrink(0).Children(func() {
-											formInput(c, a.tr("心跳保活（秒）", "Keep-alive (s)"), &form.keepAliveInput, a.tr("例如 60", "e.g. 60"))
-										})
-									})
-									ui.Column(c).FillWidth().Gap(4).Children(func() {
-										ui.Text(c, a.tr("端口转发（每行一条）", "Port forwards (one per line)")).FontSize(interfaceTextSize(c, 12)).Bold()
-										ui.TextArea(c, &form.entry.PortForwards).Label(a.tr("端口转发", "Port forwards")).
-											Placeholder("-L 8080:127.0.0.1:80\n-D 1080").Height(64).FillWidth()
-									})
-									formInput(c, a.tr("附加 SSH 参数", "Extra SSH arguments"), &form.entry.ExtraSSHArgs, a.tr("例如 -o StrictHostKeyChecking=no", "e.g. -o StrictHostKeyChecking=no"))
-								})
-							}
-						})
-					}
-				})
-			})
+			a.connectionEditorBody(c, form)
 
 			if form.error != "" {
 				ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
@@ -986,6 +828,208 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 	if !open && !a.tree.savingEntries {
 		form.open = false
 	}
+}
+
+type connectionPage int
+
+const (
+	connectionGeneral connectionPage = iota
+	connectionStartup
+	connectionAppearance
+	connectionTunnels
+	connectionProxy
+)
+
+func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor) {
+	if form.entry.Kind == store.Category {
+		ui.Scroll(c).MinHeight(0).Shrink(1).Children(func() {
+			ui.Column(c).FillWidth().Padding(10, 0).Children(func() { a.connectionGeneralFields(c, form) })
+		})
+		return
+	}
+
+	theme := c.Theme()
+	type page struct {
+		id    connectionPage
+		label string
+	}
+	pages := []page{
+		{connectionGeneral, a.tr("常规配置", "General")},
+		{connectionStartup, a.tr("启动命令", "Startup command")},
+	}
+	if form.entry.IsProject() {
+		pages = append(pages, page{connectionAppearance, a.tr("项目页签", "Project tab")})
+	}
+	if form.entry.Kind == store.Host {
+		pages = append(pages, page{connectionTunnels, a.tr("隧道配置", "Tunnels")})
+	}
+	pages = append(pages, page{connectionProxy, a.tr("网络代理", "Network proxy")})
+	ui.Row(c).FillWidth().Height(350).MinHeight(0).Shrink(1).AlignItems(ui.Stretch).Children(func() {
+		ui.Scroll(c).Width(148).Shrink(0).Children(func() {
+			ui.Column(c).FillWidth().Padding(8, 0).Gap(2).Children(func() {
+				for _, page := range pages {
+					selected := form.page == page.id
+					tab := ui.ButtonBase(c.Key(page.id)).FillWidth().Height(34).Shrink(0).
+						PaddingX(10).Justify(ui.Start).AlignItems(ui.Center).Role(ui.RoleTab).
+						Label(page.label).Selected(selected).Background(ui.Transparent).FocusRingOffset(0).
+						OnClick(func() { form.page = page.id })
+					color := theme.Text
+					if selected {
+						color = theme.Focus
+						tab.DrawOver(func(p *ui.Painter, r ui.Rect) {
+							p.Fill(ui.Rect{X: r.X + r.W - 2, Y: r.Y + 4, W: 2, H: r.H - 8}, theme.Focus, 0)
+						})
+					}
+					if tab.Hovered() {
+						tab.Background(theme.SurfaceHover)
+					}
+					tab.Children(func() {
+						ui.Text(c, page.label).SingleLine().FontSize(interfaceTextSize(c, 13)).TextColor(color)
+					})
+				}
+			})
+		})
+		ui.Box(c).Width(1).Shrink(0).Background(theme.Border)
+		ui.Scroll(c.Key(form.page)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().Padding(10, 2, 10, 14).Gap(10).Children(func() {
+				switch form.page {
+				case connectionGeneral:
+					a.connectionGeneralFields(c, form)
+				case connectionStartup:
+					formCard(c, "", func() {
+						hint := a.tr("在本地工作目录中执行", "Run in the local working directory")
+						if form.entry.Kind == store.Host {
+							hint = a.tr("连接后在远程主机上执行", "Run on the remote host after connecting")
+						}
+						label := a.tr("启动命令（可选）", "Startup command (optional)")
+						ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
+						ui.TextArea(c, &form.entry.StartupCommand).Label(label).Placeholder(hint).Height(170).FillWidth()
+					})
+				case connectionAppearance:
+					a.connectionAppearanceFields(c, form)
+				case connectionTunnels:
+					formCard(c, "", func() {
+						label := a.tr("端口转发（每行一条）", "Port forwards (one per line)")
+						ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
+						ui.TextArea(c, &form.entry.PortForwards).Label(label).
+							Placeholder("-L 8080:127.0.0.1:80\n-D 1080").Height(100).FillWidth()
+					})
+				case connectionProxy:
+					a.connectionProxyFields(c, form)
+				}
+			})
+		})
+	})
+}
+
+func (a *localTerm) connectionGeneralFields(c *ui.Context, form *editor) {
+	formCard(c, "", func() {
+		name := formInput(c, a.tr("名称", "Name"), &form.entry.Name, a.tr("显示在连接树中", "Shown in the sidebar")).AutoFocus()
+		if form.focusName {
+			name.Focus()
+			form.focusName = false
+		}
+		switch form.entry.Kind {
+		case store.Host:
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					formInput(c, a.tr("SSH 别名或主机地址", "SSH alias or host"), &form.entry.Host, a.tr("例如 dev 或 server.example.com", "e.g. dev or server.example.com"))
+				})
+				ui.Column(c).Width(96).Shrink(0).Children(func() {
+					formInput(c, a.tr("端口", "Port"), &form.entry.Port, "22")
+				})
+			})
+			formInput(c, a.tr("用户名（可选）", "Username (optional)"), &form.entry.User, a.tr("留空时使用 SSH 配置", "Uses SSH config if blank"))
+		case store.Local:
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, a.tr("工作目录", "Working directory")).FontSize(interfaceTextSize(c, 12)).Bold()
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.TextInput(c, &form.entry.Path).Label(a.tr("工作目录", "Working directory")).Placeholder("/Users/…").Grow(1).MinWidth(0)
+					browse := a.tr("选择…", "Browse…")
+					if form.picking {
+						browse = a.tr("正在打开…", "Opening…")
+					}
+					ui.Button(c, browse).Disabled(form.picking || a.tree.savingEntries).OnClick(func() { a.pickDirectory(form) })
+				})
+			})
+		}
+	})
+
+	if form.entry.Kind == store.Host {
+		theme := c.Theme()
+		formCard(c, a.tr("SSH 认证", "SSH authentication"), func() {
+			a.ensureSSHIdentities()
+			label := a.tr("SSH 私钥（可选）", "SSH private key (optional)")
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.TextInput(c, &form.entry.IdentityFile).Label(label).Grow(1).MinWidth(0).
+						Placeholder(a.tr("留空时使用 SSH 默认认证", "Uses default SSH authentication if blank"))
+					ui.Button(c, a.tr("从 ~/.ssh 选择", "Choose from ~/.ssh")).Menu(func(m *ui.Menu) {
+						if m.Item(a.tr("使用默认认证", "Use default authentication")).Checked(form.entry.IdentityFile == "").Chosen() {
+							form.entry.IdentityFile = ""
+							return
+						}
+						names := a.probes.sshIdentities
+						if len(names) == 0 {
+							m.Item(a.tr("未找到 SSH 私钥", "No SSH private keys found")).Disabled(true)
+						}
+						for _, name := range names {
+							path := "~/.ssh/" + name
+							if m.Item(name).Checked(form.entry.IdentityFile == path).Chosen() {
+								form.entry.IdentityFile = path
+							}
+						}
+					})
+				})
+				ui.Text(c, a.tr("留空时使用 ~/.ssh/config 或 SSH Agent；密码认证在连接后输入。", "Leave blank for ~/.ssh/config or SSH Agent; password prompts appear in the terminal.")).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+			})
+		})
+		formCard(c, a.tr("SSH 会话选项", "SSH session options"), func() {
+			formInput(c, a.tr("心跳保活（秒）", "Keep-alive (s)"), &form.keepAliveInput, a.tr("例如 60", "e.g. 60"))
+			formInput(c, a.tr("附加 SSH 参数", "Extra SSH arguments"), &form.entry.ExtraSSHArgs, a.tr("例如 -o ConnectTimeout=10", "e.g. -o ConnectTimeout=10"))
+		})
+	}
+}
+
+func (a *localTerm) connectionAppearanceFields(c *ui.Context, form *editor) {
+	formCard(c, "", func() {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+				formInput(c, a.tr("项目页签文字", "Project tab title"), &form.entry.ProjectTitle, a.tr("默认使用配置名称", "Defaults to configuration name"))
+			})
+			ui.Column(c).Width(104).Shrink(0).Children(func() {
+				formInput(c, a.tr("项目图标", "Project icon"), &form.entry.ProjectIcon, "")
+			})
+		})
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			if bitmap := form.projectBitmap; bitmap != nil {
+				ui.Image(c, bitmap).Size(24, 24).Fit(ui.Contain)
+			}
+			ui.Button(c, a.tr("选择本地图标…", "Choose local icon…")).Disabled(form.picking).
+				OnClick(func() { a.pickProjectIcon(form) })
+			if form.entry.ProjectImage != "" {
+				ui.Button(c, a.tr("移除本地图标", "Remove local icon")).Disabled(form.picking).OnClick(func() {
+					form.entry.ProjectImage, form.projectBitmap, form.error = "", nil, ""
+				})
+			}
+		})
+	})
+}
+
+func (a *localTerm) connectionProxyFields(c *ui.Context, form *editor) {
+	formCard(c, "", func() {
+		if form.entry.Kind == store.Local {
+			formInput(c, a.tr("代理地址（可选）", "Proxy URL (optional)"), &form.entry.ProxyURL, "http://127.0.0.1:7890")
+			formInput(c, a.tr("绕过代理（可选）", "Proxy bypass (optional)"), &form.entry.NoProxy, "localhost,127.0.0.1")
+			ui.Text(c, a.tr("应用于此目录下终端及其子进程。支持 HTTP、HTTPS 和 SOCKS5，绕过列表用逗号分隔。留空时继承应用环境。", "Applies to this directory’s terminal and its child processes. Supports HTTP, HTTPS, and SOCKS5. Separate bypass entries with commas. Blank fields inherit the app environment.")).
+				FontSize(interfaceTextSize(c, 12)).TextColor(c.Theme().TextMuted)
+			return
+		}
+		formInput(c, a.tr("跳板机 ProxyJump", "ProxyJump"), &form.entry.ProxyJump, a.tr("例如 bastion 或 user@jump:22", "e.g. bastion or user@jump:22"))
+
+	})
 }
 
 func (a *localTerm) requestDelete(c *ui.Context, e store.Entry) {

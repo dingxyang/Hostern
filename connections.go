@@ -8,6 +8,36 @@ import (
 	"github.com/dingxyang/localterm/internal/store"
 )
 
+func (e *editor) showField(field string) {
+	switch field {
+	case "startupCommand":
+		e.page = connectionStartup
+	case "projectTitle", "projectIcon", "projectImage":
+		if e.entry.IsProject() {
+			e.page = connectionAppearance
+		}
+	case "portForwards":
+		e.page = connectionTunnels
+	case "proxyJump", "proxyUrl", "noProxy":
+		e.page = connectionProxy
+	default:
+		e.page = connectionGeneral
+	}
+}
+
+func localProxyEnv(e store.Entry) []string {
+	var env []string
+	if e.ProxyURL != "" {
+		for _, name := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+			env = append(env, name+"="+e.ProxyURL)
+		}
+	}
+	if e.NoProxy != "" {
+		env = append(env, "no_proxy="+e.NoProxy, "NO_PROXY="+e.NoProxy)
+	}
+	return env
+}
+
 func (a *localTerm) kindLabel(k store.EntryKind) string {
 	switch k {
 	case store.Category:
@@ -34,8 +64,12 @@ func (a *localTerm) formatError(err error) string {
 			return a.tr("请输入单行项目页签文字", "Enter a single-line project tab title")
 		case store.ErrProjectIconInvalid:
 			return a.tr("请输入简短的项目图标，例如一个 Emoji", "Enter a short project icon, such as an emoji")
-		case store.ErrStartupCommandSingleLine:
-			return a.tr("请输入单行启动命令", "Enter a single-line startup command")
+		case store.ErrStartupCommandInvalid:
+			return a.tr("启动命令不能包含空字符（NUL）", "Startup command cannot contain a NUL character")
+		case store.ErrLocalProxyURLInvalid:
+			return a.tr("请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址", "Enter a valid HTTP, HTTPS, or SOCKS5 proxy URL")
+		case store.ErrLocalProxyBypassInvalid:
+			return a.tr("请输入单行代理绕过列表", "Enter a single-line proxy bypass list")
 		case store.ErrIdentityFilePath:
 			return a.tr("请输入 SSH 私钥的绝对路径或以 ~/ 开头的路径", "Enter an absolute SSH private key path or one starting with ~/")
 		case store.ErrSSHHostInvalid:
