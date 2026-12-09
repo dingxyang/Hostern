@@ -77,6 +77,9 @@ func (a *localTerm) view(c *ui.Context) {
 	if a.modals.sshPaste != nil {
 		a.sshPasteView(c)
 	}
+	if a.herdr.modalOpen {
+		a.herdrModalView(c)
+	}
 }
 
 func (a *localTerm) windowToolbar(c *ui.Context) {
@@ -109,6 +112,10 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 			ui.Box(c).Width(tabStart - controlsEnd).Shrink(0)
 		}
 		a.terminalTabs(c)
+		if a.workspace.sidebarHidden || a.workspace.projectView || a.workspace.minimalView {
+			ui.Spacer(c)
+			a.herdrStatusButton(c, true)
+		}
 	})
 }
 
@@ -188,6 +195,7 @@ func (a *localTerm) connections(c *ui.Context) {
 		}
 		ui.Row(c).Height(44).Shrink(0).PaddingX(12).AlignItems(ui.Center).Gap(6).Children(func() {
 			iconButton(c, "⚙", a.tr("设置", "Settings")).Size(30, 30).OnClick(a.openSettings)
+			a.herdrStatusButton(c, false)
 			if a.hasPendingUpdate() {
 				label := a.tr("更新 ", "Update ") + formatVersionLabel(a.updates.availableVersion)
 				tooltip := a.tr("发现新版本，点击查看更新", "New version available, click to update")

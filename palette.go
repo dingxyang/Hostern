@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -155,7 +156,19 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		}
 	}
 
-	// 4. App actions (Check for updates / Restart to apply update)
+	// 4. App actions (herdr-core background terminals / Check for updates)
+	{
+		total, detached, _ := a.herdrCounts()
+		sub := a.tr("查看与管理后台运行的 herdr-core 终端", "View and manage background herdr-core terminals")
+		if a.herdr.connected {
+			sub = fmt.Sprintf(a.tr("共 %d 个运行中，%d 个在后台", "%d running, %d detached"), total, detached)
+		}
+		add("action:herdr-background", a.tr("后台", "BG"),
+			a.tr("后台终端 (herdr-core)", "Background Terminals (herdr-core)"),
+			sub, "herdr herdr-core hc background 后台 终端 持久化", 15, func(_ *ui.Context) {
+				a.openHerdrModal()
+			})
+	}
 	if a.updates.installed {
 		add("action:relaunch-update", a.tr("更新", "Update"),
 			a.tr("重启以完成更新", "Restart to Apply Update"),

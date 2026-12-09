@@ -60,12 +60,20 @@ func (a *localTerm) tabMenu(m *ui.Menu, s *session) {
 		a.closeSideMenuItem(m, a.tr("关闭右侧页签", "Close Tabs to the Right"), s, a.workspace.tabs[index+1:]) {
 		return
 	}
-	closeItem := m.Item(a.tr("关闭此页签", "Close This Tab"))
+	closeLabel := a.tr("关闭此页签", "Close This Tab")
+	if s.isHerdrBacked() {
+		closeLabel = a.tr("关闭页签（保留后台运行）", "Close Tab (Keep Running)")
+	}
+	closeItem := m.Item(closeLabel)
 	if mods, key := a.shortcutBinding(closeTabShortcut); key != ui.KeyUnknown {
 		closeItem.Shortcut(mods, key)
 	}
 	if closeItem.Chosen() {
 		a.requestCloseTab(s)
+		return
+	}
+	if s.isHerdrBacked() && m.Item(a.tr("结束后台进程并关闭", "Kill Process & Close Tab")).Chosen() {
+		a.killSessionHerdrProcesses(s)
 	}
 }
 

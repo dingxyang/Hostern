@@ -1,0 +1,761 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dingxyang/localterm/internal/herdr"
+	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/terminal"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+type herdrState struct {
+	client      *herdr.Client // optional override for tests
+	binaryPath  string
+	probed      bool
+	probing     bool
+	probeKey    string
+	connected   bool
+	version     string
+	terminals   []herdr.TerminalInfo
+	lastErr     string
+	loading     bool
+	modalOpen   bool
+	pollStop    chan struct{}
+	pollRunning bool
+}
+
+func (a *localTerm) herdrClient() *herdr.Client {
+	if a.herdr.client != nil {
+		return a.herdr.client
+	}
+	bin := a.herdr.binaryPath
+	if bin == "" {
+		bin = herdr.FindBinary(a.settings.prefs.HerdrCorePath)
+	}
+	return &herdr.Client{BinaryPath: bin}
+}
+
+func colorHex(c ui.Color) string {
+	if c.A == 0 {
+		return ""
+	}
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+}
+
+func herdrDisplayFor(theme *terminal.Theme) *herdr.Display {
+	if theme == nil {
+		return nil
+	}
+	d := &herdr.Display{
+		FG:     colorHex(theme.Foreground),
+		BG:     colorHex(theme.Background),
+		Cursor: colorHex(theme.Cursor),
+	}
+	if d.FG == "" && d.BG == "" && d.Cursor == "" {
+		return nil
+	}
+	return d
+}
+
+func herdrRunEnv(extra []string) map[string]string {
+	env := map[string]string{
+		"TERM":      "xterm-256color",
+		"COLORTERM": "truecolor",
+	}
+	if runtime.GOOS != "windows" && os.Getenv("LANG") == "" && os.Getenv("LC_ALL") == "" && os.Getenv("LC_CTYPE") == "" {
+		env["LANG"] = "en_US.UTF-8"
+	}
+	for _, kv := range extra {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && strings.TrimSpace(k) != "" {
+			env[strings.TrimSpace(k)] = v
+		}
+	}
+	return env
+}
+
+func (a *localTerm) ensureHerdrProbe() {
+	key := strings.TrimSpace(a.settings.prefs.HerdrCorePath)
+	if a.herdr.probing && a.herdr.probeKey == key {
+		return
+	}
+	if a.herdr.probed && a.herdr.probeKey == key {
+		return
+	}
+	a.herdr.probing = true
+	a.herdr.probeKey = key
+	clientOverride := a.herdr.client
+	a.runTask(func() func() {
+		var bin string
+		client := clientOverride
+		if client == nil {
+			bin = herdr.FindBinary(key)
+			client = &herdr.Client{BinaryPath: bin}
+		} else {
+			bin = client.BinaryPath
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		status, statusErr := client.ServerStatus(ctx)
+		var list []herdr.TerminalInfo
+		if statusErr == nil {
+			if res, err := client.List(ctx, false); err == nil {
+				list = res.Terminals
+			}
+		}
+		return func() {
+			a.herdr.probing = false
+			a.herdr.probed = true
+			a.herdr.binaryPath = bin
+			if statusErr == nil && status != nil {
+				a.herdr.connected = true
+				a.herdr.version = status.Version
+				a.herdr.terminals = list
+				a.herdr.lastErr = ""
+			} else {
+				a.herdr.connected = false
+				a.herdr.version = ""
+				a.herdr.terminals = nil
+			}
+		}
+	})
+}
+
+func (a *localTerm) refreshHerdrState() {
+	if a.herdr.loading {
+		return
+	}
+	a.herdr.loading = true
+	customPath := strings.TrimSpace(a.settings.prefs.HerdrCorePath)
+	clientOverride := a.herdr.client
+	existingBin := a.herdr.binaryPath
+	a.runTask(func() func() {
+		client := clientOverride
+		bin := existingBin
+		if client == nil {
+			if bin == "" || customPath != "" {
+				bin = herdr.FindBinary(customPath)
+			}
+			client = &herdr.Client{BinaryPath: bin}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		status, statusErr := client.ServerStatus(ctx)
+		var list []herdr.TerminalInfo
+		var listErr error
+		if statusErr == nil {
+			var res *herdr.ListResult
+			res, listErr = client.List(ctx, false)
+			if listErr == nil && res != nil {
+				list = res.Terminals
+			}
+		}
+		return func() {
+			a.herdr.loading = false
+			a.herdr.probed = true
+			if bin != "" {
+				a.herdr.binaryPath = bin
+			}
+			if statusErr != nil {
+				a.herdr.connected = false
+				a.herdr.version = ""
+				a.herdr.terminals = nil
+				if a.herdr.modalOpen {
+					a.herdr.lastErr = statusErr.Error()
+				}
+				return
+			}
+			a.herdr.connected = true
+			if status != nil {
+				a.herdr.version = status.Version
+			}
+			if listErr != nil {
+				a.herdr.lastErr = listErr.Error()
+				return
+			}
+			a.herdr.terminals = list
+			a.herdr.lastErr = ""
+		}
+	})
+}
+
+func (a *localTerm) syncHerdrPolling() {
+	shouldPoll := a.win != nil && (a.settings.prefs.HerdrCore || a.herdr.modalOpen)
+	if !shouldPoll {
+		a.stopHerdrPolling()
+		return
+	}
+	if a.herdr.pollRunning {
+		return
+	}
+	stop := make(chan struct{})
+	a.herdr.pollStop = stop
+	a.herdr.pollRunning = true
+	update := a.update
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if update != nil {
+					update(func() {
+						if a.settings.prefs.HerdrCore || a.herdr.modalOpen {
+							a.refreshHerdrState()
+						}
+					})
+				}
+			}
+		}
+	}()
+}
+
+func (a *localTerm) stopHerdrPolling() {
+	if a.herdr.pollRunning && a.herdr.pollStop != nil {
+		close(a.herdr.pollStop)
+		a.herdr.pollStop = nil
+		a.herdr.pollRunning = false
+	}
+}
+
+func (a *localTerm) openHerdrModal() {
+	a.herdr.modalOpen = true
+	a.herdr.lastErr = ""
+	a.refreshHerdrState()
+	a.syncHerdrPolling()
+}
+
+func (a *localTerm) closeHerdrModal() {
+	a.herdr.modalOpen = false
+	a.syncHerdrPolling()
+}
+
+func (a *localTerm) startHerdrDaemon() {
+	if a.herdr.loading {
+		return
+	}
+	a.herdr.loading = true
+	a.herdr.lastErr = ""
+	client := a.herdrClient()
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		status, err := client.EnsureRunning(ctx)
+		var list []herdr.TerminalInfo
+		if err == nil {
+			if res, lerr := client.List(ctx, false); lerr == nil && res != nil {
+				list = res.Terminals
+			}
+		}
+		return func() {
+			a.herdr.loading = false
+			if err != nil {
+				a.herdr.lastErr = err.Error()
+				return
+			}
+			a.herdr.connected = true
+			if status != nil {
+				a.herdr.version = status.Version
+			}
+			a.herdr.terminals = list
+			a.herdr.lastErr = ""
+		}
+	})
+}
+
+func (a *localTerm) attachedHerdrMap() map[string]*session {
+	attached := make(map[string]*session)
+	for _, s := range a.workspace.tabs {
+		if s == nil || !s.isTerminal() {
+			continue
+		}
+		for _, leaf := range s.ensureRootPane().leaves() {
+			if leaf.herdrAddress != "" {
+				attached[leaf.herdrAddress] = s
+			}
+		}
+	}
+	return attached
+}
+
+func (a *localTerm) herdrCounts() (totalLive, detachedLive, blockedCount int) {
+	attached := a.attachedHerdrMap()
+	for _, t := range a.herdr.terminals {
+		if !t.IsLive() {
+			continue
+		}
+		totalLive++
+		if _, ok := attached[t.Address]; !ok {
+			detachedLive++
+		}
+		if t.Status != nil && t.Status.State == "blocked" {
+			blockedCount++
+		}
+	}
+	return totalLive, detachedLive, blockedCount
+}
+
+func (a *localTerm) newHerdrTerminalFor(e store.Entry, theme *terminal.Theme) (io.ReadWriteCloser, string, error) {
+	client := a.herdrClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cwd := strings.TrimSpace(e.Path)
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+	labels := map[string]string{
+		"hostern.managed": "1",
+	}
+	if name := strings.TrimSpace(e.Name); name != "" {
+		labels["hostern.name"] = name
+	}
+	if e.ID != "" {
+		labels["hostern.entry"] = e.ID
+	}
+	display := herdrDisplayFor(theme)
+	runOpts := herdr.RunOptions{
+		Line:     strings.TrimSpace(e.StartupCommand),
+		CWD:      cwd,
+		Env:      herdrRunEnv(localProxyEnv(e)),
+		Labels:   labels,
+		Size:     &herdr.InitialSize{Cols: 80, Rows: 24},
+		Display:  display,
+		NoParent: true,
+		NoNotify: true,
+	}
+	created, err := client.Run(ctx, runOpts)
+	if err != nil {
+		return nil, "", err
+	}
+	conn, err := client.Attach(ctx, herdr.AttachOptions{
+		Terminal: created.Address,
+		Cols:     80,
+		Rows:     24,
+		History:  10000,
+		Display:  display,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return conn, created.Address, nil
+}
+
+func (a *localTerm) attachHerdrTerminal(info herdr.TerminalInfo) {
+	// If already attached to an open tab/pane, focus it directly.
+	for _, s := range a.workspace.tabs {
+		if s == nil || !s.isTerminal() {
+			continue
+		}
+		for _, leaf := range s.ensureRootPane().leaves() {
+			if leaf.herdrAddress == info.Address {
+				s.setActivePane(leaf)
+				a.activate(s)
+				a.closeHerdrModal()
+				return
+			}
+		}
+	}
+
+	name := info.DisplayName()
+	if name == "" {
+		name = info.Address
+	}
+	entryID := ""
+	if info.Labels != nil {
+		entryID = info.Labels["hostern.entry"]
+	}
+	entry := store.Entry{
+		ID:   entryID,
+		Kind: store.Local,
+		Name: name,
+		Path: info.CWD,
+	}
+	font := terminalFontFor(a.settings.prefs)
+	theme := a.workspace.consoleTheme
+	if theme == nil {
+		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
+	}
+	rootLeaf := newLeafPane(entry, nil)
+	rootLeaf.herdrAddress = info.Address
+	s := &session{
+		entryID:     entryID,
+		name:        name,
+		kind:        store.Local,
+		launchEntry: entry,
+		rootPane:    rootLeaf,
+		activePane:  rootLeaf,
+	}
+	a.workspace.tabs = append(a.workspace.tabs, s)
+	a.activate(s)
+	a.closeHerdrModal()
+
+	client := a.herdrClient()
+	display := herdrDisplayFor(theme)
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, err := client.Attach(ctx, herdr.AttachOptions{
+			Terminal: info.Address,
+			Cols:     80,
+			Rows:     24,
+			History:  10000,
+			Resumed:  true,
+			Display:  display,
+		})
+		var term *terminal.Terminal
+		if err == nil {
+			term, err = a.newTerminalFromConn(entry, s, rootLeaf, font, theme, conn)
+			if err != nil {
+				_ = conn.Close()
+			}
+		}
+		return func() {
+			s.term = term
+			rootLeaf.term = term
+			if !slices.Contains(a.workspace.tabs, s) {
+				s.close()
+				return
+			}
+			if err != nil {
+				a.closeTab(s)
+				a.workspace.terminalErrors = append(a.workspace.terminalErrors,
+					fmt.Sprintf(a.tr("无法附着 %s：%s", "Could not attach %s: %s"), name, a.formatError(err)))
+				return
+			}
+			a.applyTerminalPrefsTo(term, a.settings.prefs)
+			if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != theme {
+				term.SetTheme(a.workspace.consoleTheme, nil)
+			}
+			if a.workspace.active == s && !a.hasOpenModal() {
+				a.focusActiveTerminal()
+			}
+			a.refreshHerdrState()
+		}
+	})
+}
+
+func (a *localTerm) killHerdrTerminal(address string, closeAttachedTab bool) {
+	if address == "" {
+		return
+	}
+	client := a.herdrClient()
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := client.Kill(ctx, address)
+		return func() {
+			if err != nil {
+				a.herdr.lastErr = err.Error()
+				return
+			}
+			if closeAttachedTab {
+				for _, s := range slices.Clone(a.workspace.tabs) {
+					if s == nil || !s.isTerminal() {
+						continue
+					}
+					for _, leaf := range s.ensureRootPane().leaves() {
+						if leaf.herdrAddress == address {
+							a.closePaneNode(s, leaf)
+						}
+					}
+				}
+			}
+			a.refreshHerdrState()
+		}
+	})
+}
+
+func (a *localTerm) killSessionHerdrProcesses(s *session) {
+	if s == nil {
+		return
+	}
+	addrs := s.herdrAddresses()
+	a.closeTab(s)
+	if len(addrs) == 0 {
+		return
+	}
+	client := a.herdrClient()
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, addr := range addrs {
+			_, _ = client.Kill(ctx, addr)
+		}
+		return func() {
+			a.refreshHerdrState()
+		}
+	})
+}
+
+func (a *localTerm) killDetachedHerdrTerminals() {
+	attached := a.attachedHerdrMap()
+	var targets []string
+	for _, t := range a.herdr.terminals {
+		if t.IsLive() {
+			if _, ok := attached[t.Address]; !ok {
+				targets = append(targets, t.Address)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	client := a.herdrClient()
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		for _, addr := range targets {
+			_, _ = client.Kill(ctx, addr)
+		}
+		return func() {
+			a.refreshHerdrState()
+		}
+	})
+}
+
+func (a *localTerm) shouldShowHerdrBadge() bool {
+	if a.settings.prefs.HerdrCore {
+		return true
+	}
+	total, _, _ := a.herdrCounts()
+	return total > 0
+}
+
+func (a *localTerm) herdrStatusButton(c *ui.Context, compact bool) {
+	if !a.shouldShowHerdrBadge() {
+		return
+	}
+	theme := c.Theme()
+	total, detached, blocked := a.herdrCounts()
+
+	dotColor := theme.TextMuted
+	if blocked > 0 {
+		dotColor = ui.Hex("#CF873B")
+	} else if total > 0 {
+		dotColor = ui.Hex("#579B68")
+	} else if a.herdr.connected {
+		dotColor = theme.Accent
+	}
+
+	var text string
+	switch {
+	case !a.herdr.connected && total == 0:
+		if compact {
+			text = "hc"
+		} else {
+			text = a.tr("后台 未连接", "BG offline")
+		}
+	case detached > 0:
+		if compact {
+			text = fmt.Sprintf("%d/%d", detached, total)
+		} else {
+			text = fmt.Sprintf(a.tr("后台 %d/%d", "BG %d/%d"), detached, total)
+		}
+	default:
+		if compact {
+			text = fmt.Sprintf("%d", total)
+		} else {
+			text = fmt.Sprintf(a.tr("后台 %d", "BG %d"), total)
+		}
+	}
+
+	tooltip := fmt.Sprintf(
+		a.tr("herdr-core：共 %d 个运行中，%d 个在后台，点击管理", "herdr-core: %d running (%d detached), click to manage"),
+		total, detached,
+	)
+	if !a.herdr.connected {
+		tooltip = a.tr("herdr-core 未连接，点击查看状态或启动", "herdr-core offline, click to inspect or start")
+	}
+	if blocked > 0 {
+		tooltip += fmt.Sprintf(a.tr("（%d 个等待确认）", " (%d awaiting input)"), blocked)
+	}
+
+	btn := ui.ButtonBase(c.Key("herdr-status")).Height(26).PaddingX(8).Gap(6).Radius(5).Shrink(0).
+		AlignItems(ui.Center).Label(tooltip).Tooltip(tooltip).Background(ui.Transparent).
+		OnClick(a.openHerdrModal)
+	if blocked > 0 || detached > 0 {
+		btn.Background(theme.Selection)
+	}
+	if btn.Hovered() {
+		btn.Background(theme.SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Box(c).Size(7, 7).Radius(3.5).Shrink(0).Background(dotColor).Role(ui.RoleNone)
+		ui.Text(c, text).SingleLine().FontSize(interfaceTextSize(c, 11)).Bold().TextColor(theme.Text)
+	})
+}
+
+func (a *localTerm) herdrStatusLabel(st *herdr.Status) (string, ui.Color) {
+	if st == nil {
+		return "", ui.Transparent
+	}
+	switch st.State {
+	case "blocked":
+		return a.tr("等待确认", "Blocked"), ui.Hex("#CF873B")
+	case "working":
+		return a.tr("运行中", "Working"), ui.Hex("#588BD4")
+	case "done":
+		return a.tr("已完成", "Done"), ui.Hex("#579B68")
+	case "error":
+		return a.tr("出错", "Error"), ui.Hex("#D35C69")
+	case "idle":
+		return a.tr("空闲", "Idle"), ui.Hex("#888888")
+	default:
+		return st.State, ui.Hex("#888888")
+	}
+}
+
+func (a *localTerm) herdrModalView(c *ui.Context) {
+	if !a.herdr.modalOpen {
+		return
+	}
+	theme := c.Theme()
+	total, detached, _ := a.herdrCounts()
+	attachedMap := a.attachedHerdrMap()
+	title := a.tr("后台终端 (herdr-core)", "Background Terminals (herdr-core)")
+
+	ui.Modal(c, &a.herdr.modalOpen, func() {
+		ui.Column(c).Width(560).MaxHeight(520).Gap(12).Children(func() {
+			// Header
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, title).FontSize(interfaceTextSize(c, 16)).Bold()
+					sub := a.tr("herdr-core 未运行", "herdr-core is not running")
+					if a.herdr.connected {
+						sub = fmt.Sprintf(
+							a.tr("v%s · 共 %d 个运行中，%d 个在后台", "v%s · %d running, %d detached"),
+							a.herdr.version, total, detached,
+						)
+					}
+					ui.Text(c, sub).SingleLine().FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+				})
+				if detached > 0 {
+					ui.Button(c, a.tr("结束全部后台", "Kill Detached")).TextColor(theme.Danger).OnClick(a.killDetachedHerdrTerminals)
+				}
+				ui.Button(c, a.tr("刷新", "Refresh")).Disabled(a.herdr.loading).OnClick(a.refreshHerdrState)
+			})
+
+			if a.herdr.lastErr != "" {
+				ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(theme.Surface).Border(1, theme.Danger).Children(func() {
+					ui.Text(c, a.herdr.lastErr).FontSize(interfaceTextSize(c, 12)).TextColor(theme.Danger)
+				})
+			}
+
+			// Body
+			if !a.herdr.connected {
+				ui.Column(c).FillWidth().Padding(14).Gap(8).Radius(8).Background(theme.Surface).Border(1, theme.Border).Children(func() {
+					if a.herdr.binaryPath != "" {
+						ui.Text(c, a.tr("已检测到 hc，但 herdr-core 守护进程未运行。", "Found hc binary, but the herdr-core daemon is not running.")).
+							FontSize(interfaceTextSize(c, 13))
+						ui.Text(c, a.herdr.binaryPath).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+						ui.Row(c).Gap(8).Margin(4, 0, 0).Children(func() {
+							ui.PrimaryButton(c, a.tr("启动 herdr-core", "Start herdr-core")).Disabled(a.herdr.loading).OnClick(a.startHerdrDaemon)
+						})
+					} else {
+						ui.Text(c, a.tr("未检测到 herdr-core（hc）。安装后即可在关闭页签后继续在后台运行终端与 Agent CLI。", "herdr-core (hc) was not found. Install it to keep terminals and Agent CLIs running in the background after closing tabs.")).
+							FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+						ui.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(theme.Background).Border(1, theme.Border).Children(func() {
+							ui.Text(c, "curl -fsSL https://releases.herdr.dev/core/install.sh | sh").FontSize(interfaceTextSize(c, 11))
+						})
+					}
+				})
+			} else if total == 0 {
+				ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(4).Radius(8).Background(theme.Surface).Border(1, theme.Border).Children(func() {
+					ui.Text(c, a.tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals")).TextColor(theme.TextMuted)
+					if !a.settings.prefs.HerdrCore {
+						ui.Text(c, a.tr("可在「设置 → 外观 → 终端行为」中开启 herdr-core 持久化终端。", "Enable persistent terminals in Settings → Appearance → Terminal behavior.")).
+							FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+					}
+				})
+			} else {
+				ui.Scroll(c).FillWidth().MaxHeight(340).Children(func() {
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						for _, info := range a.herdr.terminals {
+							if !info.IsLive() {
+								continue
+							}
+							item := info
+							attachedSess := attachedMap[item.Address]
+							isAttached := attachedSess != nil
+							rowKey := c.Key(item.Address)
+
+							ui.Row(rowKey).FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Center).
+								Radius(7).Background(theme.Surface).Border(1, theme.Border).Children(func() {
+								ui.Column(rowKey).Grow(1).MinWidth(0).Gap(3).Children(func() {
+									ui.Row(rowKey).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+										ui.Text(rowKey, item.DisplayName()).SingleLine().Bold().FontSize(interfaceTextSize(c, 13))
+										ui.Text(rowKey, item.Address).SingleLine().FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+										if isAttached {
+											ui.Box(rowKey).Padding(1, 6).Radius(4).Background(theme.Selection).Children(func() {
+												ui.Text(rowKey, a.tr("已附着", "Attached")).FontSize(interfaceTextSize(c, 10)).TextColor(theme.Accent)
+											})
+										} else {
+											ui.Box(rowKey).Padding(1, 6).Radius(4).Background(theme.Background).Border(1, theme.Border).Children(func() {
+												ui.Text(rowKey, a.tr("后台运行", "Detached")).FontSize(interfaceTextSize(c, 10)).TextColor(theme.TextMuted)
+											})
+										}
+										if stLabel, stColor := a.herdrStatusLabel(item.Status); stLabel != "" {
+											ui.Box(rowKey).Padding(1, 6).Radius(4).Background(stColor.Mix(theme.Background, 0.82)).Children(func() {
+												ui.Text(rowKey, stLabel).FontSize(interfaceTextSize(c, 10)).Bold().TextColor(stColor)
+											})
+										}
+									})
+									detail := shortHerdrPath(item.CWD)
+									if item.Foreground != nil && item.Foreground.Name != "" {
+										detail = item.Foreground.Name + " · " + detail
+									}
+									if item.Status != nil && strings.TrimSpace(item.Status.Msg) != "" {
+										detail = strings.TrimSpace(item.Status.Msg) + " · " + detail
+									}
+									ui.Text(rowKey, detail).SingleLine().FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+								})
+								if isAttached {
+									ui.Button(rowKey, a.tr("切换", "Focus")).OnClick(func() { a.attachHerdrTerminal(item) })
+								} else {
+									ui.PrimaryButton(rowKey, a.tr("附着", "Attach")).OnClick(func() { a.attachHerdrTerminal(item) })
+								}
+								ui.Button(rowKey, a.tr("结束", "Kill")).TextColor(theme.Danger).OnClick(func() {
+									a.killHerdrTerminal(item.Address, true)
+								})
+							})
+						}
+					})
+				})
+			}
+
+			// Footer
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				ui.Button(c, a.tr("关闭", "Close")).OnClick(a.closeHerdrModal)
+			})
+		})
+	}).Label(title)
+}
+
+func shortHerdrPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p == home {
+			return "~"
+		}
+		if strings.HasPrefix(p, home+string(filepath.Separator)) {
+			return "~" + p[len(home):]
+		}
+	}
+	return p
+}

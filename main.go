@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -220,6 +221,7 @@ type localTerm struct {
 	probes    probeCache
 	savers    persistenceState
 	updates   updateState
+	herdr     herdrState
 	appMenu   *mygo.Menu
 	win       *mygo.Window
 	update    func(func())
@@ -313,7 +315,7 @@ func main() {
 			if app.workspace.windowClosing {
 				return
 			}
-			if app.settings.prefs.ConfirmCloseActive && app.hasAnyRunningSession() {
+			if app.settings.prefs.ConfirmCloseActive && app.hasAnyNonPersistentRunningSession() {
 				e.PreventDefault()
 				app.update(func() {
 					app.modals.confirmQuit = true
@@ -324,9 +326,11 @@ func main() {
 		mygo.App.OnQuit(app.closeSessions)
 		mygo.App.OnSecondInstance(func([]string, string) { app.win.Focus() })
 
-		// Warm font catalog and CLI probes asynchronously off the UI thread.
+		// Warm font catalog, CLI probes, and herdr-core status asynchronously off the UI thread.
 		app.ensureFontOptions()
 		app.ensureAgentProbes()
+		app.ensureHerdrProbe()
+		app.syncHerdrPolling()
 	})
 	mygo.Use(native.Plugin)
 	if err := mygo.App.Run(); err != nil {
@@ -678,12 +682,35 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 	if err != nil {
 		return nil, err
 	}
+	if e.Kind == store.Local && a.settings.prefs.HerdrCore {
+		conn, addr, herr := a.newHerdrTerminalFor(e, theme)
+		if herr != nil {
+			return nil, herr
+		}
+		if node != nil {
+			node.herdrAddress = addr
+		}
+		term, terr := a.newTerminalFromConn(e, s, node, font, theme, conn)
+		if terr != nil {
+			_ = conn.Close()
+			return nil, terr
+		}
+		if a.update != nil {
+			a.update(func() { a.refreshHerdrState() })
+		}
+		return term, nil
+	}
+	return a.newTerminalFromConn(e, s, node, font, theme, nil)
+}
+
+func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNode, font terminal.Font, theme *terminal.Theme, conn io.ReadWriteCloser) (*terminal.Terminal, error) {
 	prefs := a.settings.prefs
 	var termRef *terminal.Terminal
 	options := terminal.Options{
 		Theme:       theme,
 		Dir:         e.Path,
 		Font:        font,
+		Conn:        conn,
 		Cursor:      terminalCursorStyleFor(prefs),
 		NoBlink:     prefs.NoCursorBlink,
 		Scrollback:  terminalScrollbackBytesFor(prefs),
@@ -725,30 +752,33 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, fo
 			return sysenv.OpenLocalPath(target, line, col) == nil
 		},
 	}
-	if e.Kind == store.Host {
-		options.Command = e.SSHCommand()
-		options.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
-			if mods != 0 || key != ui.KeyEnter {
-				return false
-			}
-			select {
-			case <-termRef.Done():
-				if a.workspace.active == s && node.term == termRef && !a.hasOpenModal() {
-					s.setActivePane(node)
-					a.reconnectPane(s, node)
+	if conn == nil {
+		if e.Kind == store.Host {
+			options.Command = e.SSHCommand()
+			options.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
+				if mods != 0 || key != ui.KeyEnter {
+					return false
 				}
-				return true
-			default:
-				return false
+				select {
+				case <-termRef.Done():
+					if a.workspace.active == s && node.term == termRef && !a.hasOpenModal() {
+						s.setActivePane(node)
+						a.reconnectPane(s, node)
+					}
+					return true
+				default:
+					return false
+				}
 			}
+			options.OnPaste = func(text string) bool {
+				return a.previewSSHPaste(s, node, termRef, e, text)
+			}
+		} else {
+			options.StartupCommand = e.StartupCommand
+			options.Env = localProxyEnv(e)
 		}
-		options.OnPaste = func(text string) bool {
-			return a.previewSSHPaste(s, node, termRef, e, text)
-		}
-	} else {
-		options.StartupCommand = e.StartupCommand
-		options.Env = localProxyEnv(e)
 	}
+	var err error
 	termRef, err = terminal.New(options)
 	return termRef, err
 }
@@ -790,10 +820,15 @@ func (a *localTerm) closeTab(s *session) {
 			a.activate(a.workspace.tabs[min(i, len(a.workspace.tabs)-1)])
 		}
 	}
+	wasHerdr := s.isHerdrBacked()
 	s.close()
+	if wasHerdr {
+		a.refreshHerdrState()
+	}
 }
 
 func (a *localTerm) closeSessions() {
+	a.stopHerdrPolling()
 	if err := a.flushPersistence(); err != nil {
 		log.Printf("flush persistence: %v", err)
 	}

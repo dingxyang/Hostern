@@ -62,6 +62,8 @@ type Preferences struct {
 	AutoTitle           bool              `json:"autoTitle,omitempty"`
 	ConfirmCloseActive  bool              `json:"confirmCloseActive,omitempty"`
 	SkipStartupTerminal bool              `json:"skipStartupTerminal,omitempty"`
+	HerdrCore           bool              `json:"herdrCore,omitempty"`
+	HerdrCorePath       string            `json:"herdrCorePath,omitempty"`
 	Shortcuts           [5]string         `json:"shortcuts"`
 	Agents              []AgentConfig     `json:"agents,omitempty"`
 	AgentArguments      [2]string         `json:"agentArguments,omitzero"`
@@ -107,6 +109,7 @@ func (p Preferences) WithDefaults(defaultUIFontSize string) Preferences {
 	}
 	p.CursorStyle = NormalizeCursorStyle(p.CursorStyle)
 	p.TerminalTheme = strings.TrimSpace(p.TerminalTheme)
+	p.HerdrCorePath = strings.TrimSpace(p.HerdrCorePath)
 	for i, def := range DefaultShortcutChords {
 		if !ValidShortcutChord(p.Shortcuts[i]) {
 			if i == len(DefaultShortcutChords)-1 && slices.Contains(p.Shortcuts[:i], def) {

@@ -85,6 +85,7 @@ func (a *localTerm) shortcutBinding(index int) (ui.Modifiers, ui.Key) {
 
 func (a *localTerm) hasOpenModal() bool {
 	if a.settings.open ||
+		a.herdr.modalOpen ||
 		a.modals.confirm ||
 		a.modals.confirmCloseOpen ||
 		a.modals.confirmQuit ||

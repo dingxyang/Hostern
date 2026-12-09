@@ -30,6 +30,7 @@ type paneNode struct {
 	term         *terminal.Terminal
 	view         ui.Handle
 	launchEntry  store.Entry
+	herdrAddress string
 	reconnecting bool
 }
 
@@ -207,6 +208,23 @@ func (s *session) paneCount() int {
 	return len(s.rootPane.leaves())
 }
 
+func (s *session) herdrAddresses() []string {
+	if s == nil || !s.isTerminal() || s.rootPane == nil {
+		return nil
+	}
+	var addrs []string
+	for _, leaf := range s.rootPane.leaves() {
+		if leaf.herdrAddress != "" && !slices.Contains(addrs, leaf.herdrAddress) {
+			addrs = append(addrs, leaf.herdrAddress)
+		}
+	}
+	return addrs
+}
+
+func (s *session) isHerdrBacked() bool {
+	return len(s.herdrAddresses()) > 0
+}
+
 func (s *session) hasRunningProcess() bool {
 	for _, t := range s.allTerminals() {
 		select {
@@ -218,9 +236,38 @@ func (s *session) hasRunningProcess() bool {
 	return false
 }
 
+func (s *session) hasNonPersistentRunningProcess() bool {
+	if s == nil || !s.isTerminal() {
+		return false
+	}
+	if s.rootPane == nil {
+		return s.hasRunningProcess()
+	}
+	for _, leaf := range s.rootPane.leaves() {
+		if leaf.term == nil || leaf.herdrAddress != "" {
+			continue
+		}
+		select {
+		case <-leaf.term.Done():
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 func (a *localTerm) hasAnyRunningSession() bool {
 	for _, s := range a.workspace.tabs {
 		if s.hasRunningProcess() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *localTerm) hasAnyNonPersistentRunningSession() bool {
+	for _, s := range a.workspace.tabs {
+		if s.hasNonPersistentRunningProcess() {
 			return true
 		}
 	}
@@ -318,9 +365,13 @@ func (a *localTerm) closePaneNode(s *session, target *paneNode) {
 		return
 	}
 	s.rootPane = nextRoot
+	wasHerdr := target.herdrAddress != ""
 	if target.term != nil {
 		_ = target.term.Close()
 		target.term = nil
+	}
+	if wasHerdr {
+		a.refreshHerdrState()
 	}
 	if s.activePane == target {
 		leaves := s.rootPane.leaves()
@@ -653,7 +704,7 @@ func (a *localTerm) requestCloseTab(s *session) {
 	if s == nil {
 		return
 	}
-	if a.settings.prefs.ConfirmCloseActive && s.hasRunningProcess() {
+	if a.settings.prefs.ConfirmCloseActive && s.hasNonPersistentRunningProcess() {
 		a.modals.confirmCloseTab = s
 		a.modals.confirmCloseOpen = true
 		return

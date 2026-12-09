@@ -150,6 +150,7 @@ func (a *localTerm) openSettings() {
 	a.settings.err = ""
 	a.settings.open, a.settings.tab, a.settings.recordingShortcut = true, settingsAppearanceTab, 0
 	a.ensureFontOptions()
+	a.ensureHerdrProbe()
 	a.syncUpdateState()
 }
 
@@ -259,6 +260,9 @@ func (a *localTerm) saveSettings() {
 	}
 	a.probes.agentsProbed = false
 	a.ensureAgentProbes()
+	a.herdr.probed = false
+	a.ensureHerdrProbe()
+	a.syncHerdrPolling()
 	a.closeSettings()
 	for _, s := range a.workspace.tabs {
 		for _, term := range s.allTerminals() {
@@ -335,7 +339,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 		settingsAppearanceTab: {
 			a.tr("外观", "Appearance"),
 			a.tr("自定义界面语言、启动行为、明暗模式与字体排版。", "Customize language, launch behavior, color mode, and typography."),
-			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm",
+			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm herdr herdr-core hc 后台 持久化 persistent background",
 			a.settingsAppearance,
 		},
 		settingsShortcutsTab: {
@@ -648,6 +652,32 @@ func (a *localTerm) settingsAppearance(c *ui.Context) {
 			})
 			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Checkbox(c, &a.settings.draft.ConfirmCloseActive, a.tr("关闭运行中的会话前二次确认", "Confirm before closing active sessions"))
+			})
+			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
+			ui.Column(c).FillWidth().Padding(8, 0, 4).Gap(6).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+					ui.Checkbox(c, &a.settings.draft.HerdrCore, a.tr("使用 herdr-core 保持本地终端后台运行", "Keep local terminals alive with herdr-core"))
+					ui.Spacer(c)
+					ui.Button(c, a.tr("查看后台终端…", "Background Terminals…")).OnClick(a.openHerdrModal)
+				})
+				ui.Text(c, a.tr("开启后，本地终端与 Agent CLI（codex / claude / agy）由 herdr-core 托管，关闭页签或重启应用后仍继续运行。", "When enabled, local terminals and Agent CLIs (codex / claude / agy) run inside herdr-core and keep running after closing tabs or restarting.")).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+				statusText := a.tr("未检测到 hc（需安装 herdr-core）", "hc not detected (install herdr-core first)")
+				if a.herdr.connected {
+					total, detached, _ := a.herdrCounts()
+					statusText = a.tr("herdr-core 已连接", "herdr-core connected") + " · v" + a.herdr.version +
+						" (" + strconv.Itoa(total) + a.tr(" 运行中 / ", " running / ") + strconv.Itoa(detached) + a.tr(" 后台)", " detached)")
+				} else if a.herdr.binaryPath != "" {
+					statusText = a.tr("已检测到 hc：", "Detected hc: ") + a.herdr.binaryPath
+				}
+				ui.Text(c, statusText).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+					label := a.tr("hc 路径（可选）", "hc path (optional)")
+					ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted).Shrink(0)
+					ui.TextInput(c.Key("herdr-path"), &a.settings.draft.HerdrCorePath).
+						Label(label).Placeholder(a.tr("自动探测 ~/.local/bin/hc", "Auto-detect hc binary")).
+						Grow(1).MinWidth(0)
+				})
 			})
 		})
 	})
