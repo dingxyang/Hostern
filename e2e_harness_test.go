@@ -509,7 +509,7 @@ func constructE2ELocalTerm(dataDir string, updateFn func(func()), openOnStart bo
 		app.workspace.sidebar = app.settings.state.SidebarWidth
 	}
 	app.workspace.sidebarHidden = app.settings.state.SidebarHidden
-	app.workspace.projectView = app.settings.state.ProjectView
+	app.restoreViewMode()
 	app.workspace.projectID = app.settings.state.ProjectID
 	app.restoreConnectionSelection()
 
@@ -1041,7 +1041,7 @@ func (e *e2eApp) OpenThrottledSFTP(title, entryID, localDir, remoteDir string, c
 		_ = server.Close()
 		e.t.Fatalf("ReadDir local %s: %v", localDir, err)
 	}
-	f.local.show(ldir, litems)
+	f.local.Show(ldir, litems)
 
 	remoteLoc := sftpfs.Location{Dir: remoteDir, Client: client}
 	rdir, ritems, err := remoteLoc.ReadDir(".")
@@ -1053,7 +1053,7 @@ func (e *e2eApp) OpenThrottledSFTP(title, entryID, localDir, remoteDir string, c
 		_ = server.Close()
 		e.t.Fatalf("ReadDir remote %s: %v", remoteDir, err)
 	}
-	f.remote.show(rdir, ritems)
+	f.remote.Show(rdir, ritems)
 
 	tConn.arm()
 

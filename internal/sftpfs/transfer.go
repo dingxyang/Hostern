@@ -9,6 +9,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/pkg/sftp"
 )
 
 // ProgressFunc reports cumulative bytes transferred and total bytes (0 if unknown).
@@ -26,7 +28,10 @@ func CopyFileWithProgress(ctx context.Context, src, dst Location, srcName, dstNa
 		return &Error{Code: ErrInvalidFileName, Target: dstName}
 	}
 	var total int64
-	if info, statErr := src.Stat(srcName); statErr == nil && info.Mode().IsRegular() {
+	if info, statErr := src.Stat(srcName); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return &Error{Code: ErrUnsupportedFileType, Target: src.Resolve(srcName)}
+		}
 		total = info.Size()
 	}
 	in, err := src.Open(srcName)
@@ -57,7 +62,14 @@ func CopyFileWithProgress(ctx context.Context, src, dst Location, srcName, dstNa
 	if onProgress != nil {
 		onProgress(0, total)
 	}
-	_, copyErr := io.Copy(out, reader)
+	var copyErr error
+	if remote, ok := out.(*sftp.File); ok && total > 32<<10 {
+		_, copyErr = remote.ReadFromWithConcurrency(reader, 0)
+	} else if remote, ok := in.(*sftp.File); ok {
+		_, copyErr = remote.WriteTo(&progressWriter{ctx: ctx, out: out, total: total, report: onProgress})
+	} else {
+		_, copyErr = io.Copy(out, reader)
+	}
 	if err := errors.Join(copyErr, out.Close()); err != nil {
 		return err
 	}
@@ -109,43 +121,60 @@ func CopyDirectory(ctx context.Context, src, dst Location, srcName, dstName stri
 
 func CopyDirectoryWithProgress(ctx context.Context, src, dst Location, srcName, dstName string, onProgress ProgressFunc) error {
 	var total int64
+	var listings map[string][]os.FileInfo
 	if onProgress != nil {
-		total = calcTreeSize(ctx, src, srcName)
+		listings = make(map[string][]os.FileInfo)
+		var err error
+		total, err = scanDirectory(ctx, src, srcName, listings)
+		if err != nil {
+			return err
+		}
 		onProgress(0, total)
 	}
 	var done int64
-	return copyDirectoryProgress(ctx, src, dst, srcName, dstName, &done, total, onProgress)
+	return copyDirectoryProgress(ctx, src, dst, srcName, dstName, &done, total, onProgress, listings)
 }
 
-func calcTreeSize(ctx context.Context, loc Location, name string) int64 {
-	if ctx.Err() != nil {
-		return 0
+// Capture each directory listing once, before creating destination entries.
+func scanDirectory(ctx context.Context, loc Location, name string, listings map[string][]os.FileInfo) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	info, err := loc.Stat(name)
 	if err != nil {
-		return 0
-	}
-	if info.Mode().IsRegular() {
-		return info.Size()
+		return 0, err
 	}
 	if !info.IsDir() {
-		return 0
+		return 0, &Error{Code: ErrNotDirectory, Target: loc.Resolve(name), Err: os.ErrInvalid}
 	}
 	items, err := loc.readRaw(name)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	sub := Location{Client: loc.Client, Dir: loc.Resolve(name)}
-	var sum int64
+	listings[sub.Dir] = items
+	var total int64
 	for _, item := range items {
-		if ValidFileName(item.Name()) {
-			sum += calcTreeSize(ctx, sub, item.Name())
+		if !ValidFileName(item.Name()) {
+			return 0, &Error{Code: ErrInvalidFileName, Target: item.Name()}
+		}
+		switch {
+		case item.IsDir():
+			n, err := scanDirectory(ctx, sub, item.Name(), listings)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+		case item.Mode().IsRegular():
+			total += item.Size()
+		default:
+			return 0, &Error{Code: ErrUnsupportedFileType, Target: sub.Resolve(item.Name())}
 		}
 	}
-	return sum
+	return total, nil
 }
 
-func copyDirectoryProgress(ctx context.Context, src, dst Location, srcName, dstName string, done *int64, total int64, onProgress ProgressFunc) error {
+func copyDirectoryProgress(ctx context.Context, src, dst Location, srcName, dstName string, done *int64, total int64, onProgress ProgressFunc, listings map[string][]os.FileInfo) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -156,9 +185,12 @@ func copyDirectoryProgress(ctx context.Context, src, dst Location, srcName, dstN
 	if !info.IsDir() {
 		return &Error{Code: ErrNotDirectory, Target: src.Resolve(srcName), Err: os.ErrInvalid}
 	}
-	items, err := src.readRaw(srcName)
-	if err != nil {
-		return err
+	items := listings[src.Resolve(srcName)]
+	if listings == nil {
+		items, err = src.readRaw(srcName)
+		if err != nil {
+			return err
+		}
 	}
 	if err := dst.Mkdir(dstName); err != nil {
 		return err
@@ -172,7 +204,7 @@ func copyDirectoryProgress(ctx context.Context, src, dst Location, srcName, dstN
 		}
 		switch {
 		case item.IsDir():
-			err = copyDirectoryProgress(ctx, subSrc, subDst, child, child, done, total, onProgress)
+			err = copyDirectoryProgress(ctx, subSrc, subDst, child, child, done, total, onProgress, listings)
 		case item.Mode().IsRegular():
 			base := *done
 			var fileProgress ProgressFunc
@@ -236,6 +268,25 @@ func (r *cancelFileRead) Read(p []byte) (int, error) {
 	if n > 0 && r.onProgress != nil {
 		r.done += int64(n)
 		r.onProgress(r.done, r.total)
+	}
+	return n, err
+}
+
+type progressWriter struct {
+	ctx         context.Context
+	out         io.Writer
+	total, done int64
+	report      ProgressFunc
+}
+
+func (w *progressWriter) Write(b []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := w.out.Write(b)
+	w.done += int64(n)
+	if n > 0 && w.report != nil {
+		w.report(w.done, w.total)
 	}
 	return n, err
 }

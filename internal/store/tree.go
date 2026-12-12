@@ -209,7 +209,7 @@ func (e Entry) SSHCommand() []string {
 	args, err := sshconfig.BuildSSHArgs(e.sshConnSpec(), e.StartupCommand)
 	if err != nil {
 		// Fallback without forwards/extra args if unvalidated entry is called directly.
-		fallback := append([]string{"/usr/bin/ssh", "-tt"}, e.SSHConnectionArgs()...)
+		fallback := append([]string{sshconfig.SSHBinary(), "-tt"}, e.SSHConnectionArgs()...)
 		if e.StartupCommand != "" {
 			fallback = append(fallback, e.StartupCommand)
 		}

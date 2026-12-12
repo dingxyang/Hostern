@@ -80,7 +80,7 @@ func (a *localTerm) tabMenu(m *ui.Menu, s *session) {
 func (a *localTerm) closeSideMenuItem(m *ui.Menu, label string, anchor *session, side []*session) bool {
 	var targets []*session
 	for _, tab := range side {
-		if !tab.pinned && (!a.workspace.projectView || a.sessionProject(tab) == a.workspace.projectID) {
+		if !tab.pinned && (a.settings.prefs.ViewMode != viewModeProjects || a.sessionProject(tab) == a.workspace.projectID) {
 			targets = append(targets, tab)
 		}
 	}
@@ -219,7 +219,7 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 			return
 		}
 		target := a.selectedEntry()
-		if a.workspace.minimalView {
+		if a.settings.prefs.ViewMode == viewModeMinimal {
 			target = store.Entry{}
 		}
 		a.newEntry(store.Local, target, true)

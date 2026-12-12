@@ -43,21 +43,21 @@ type fixtureEntry struct {
 }
 
 type fixtureSettings struct {
-	Appearance          string     `json:"appearance"`
-	ThemeStyle          string     `json:"themeStyle,omitempty"`
-	TerminalTheme       string     `json:"terminalTheme,omitempty"`
-	InterfaceFont       string     `json:"interfaceFont"`
-	InterfaceFontSize   string     `json:"interfaceFontSize"`
-	InterfaceFontBold   bool       `json:"interfaceFontBold,omitempty"`
-	TerminalFontBold    bool       `json:"terminalFontBold,omitempty"`
-	Language            string     `json:"language"`
-	TerminalFont        string     `json:"terminalFont"`
-	TerminalFontSize    string     `json:"terminalFontSize"`
-	SkipStartupTerminal bool       `json:"skipStartupTerminal,omitempty"`
-	Shortcuts           []string   `json:"shortcuts,omitempty"`
-	AgentArguments      [2]string  `json:"agentArguments,omitempty"`
-	QuickCommands       []fixtureQC `json:"quickCommands,omitempty"`
-	SelectedConnection  string     `json:"selectedConnection,omitempty"`
+	Appearance          string                  `json:"appearance"`
+	ThemeStyle          string                  `json:"themeStyle,omitempty"`
+	TerminalTheme       string                  `json:"terminalTheme,omitempty"`
+	InterfaceFont       string                  `json:"interfaceFont"`
+	InterfaceFontSize   string                  `json:"interfaceFontSize"`
+	InterfaceFontBold   bool                    `json:"interfaceFontBold,omitempty"`
+	TerminalFontBold    bool                    `json:"terminalFontBold,omitempty"`
+	Language            string                  `json:"language"`
+	TerminalFont        string                  `json:"terminalFont"`
+	TerminalFontSize    string                  `json:"terminalFontSize"`
+	SkipStartupTerminal bool                    `json:"skipStartupTerminal,omitempty"`
+	Shortcuts           []string                `json:"shortcuts,omitempty"`
+	AgentArguments      [2]string               `json:"agentArguments,omitempty"`
+	QuickCommands       []fixtureQC             `json:"quickCommands,omitempty"`
+	SelectedConnection  string                  `json:"selectedConnection,omitempty"`
 	SFTPFavorites       map[string][]fixtureFav `json:"sftpFavorites,omitempty"`
 }
 
@@ -425,6 +425,11 @@ func TestFixtures_PNGIconBoundaryFixtures(t *testing.T) {
 }
 
 func TestSmoke_CompiledBinaryIsolatedLaunch(t *testing.T) {
+	// Resolve the module cache before this test isolates HOME.
+	modCache, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := newIsolatedEnv(t)
 	libPath := findGhosttyLib(t)
 	root := repoRoot(t)
@@ -439,7 +444,7 @@ func TestSmoke_CompiledBinaryIsolatedLaunch(t *testing.T) {
 	defer buildCancel()
 	buildCmd := exec.CommandContext(buildCtx, "go", "build", "-o", binPath, ".")
 	buildCmd.Dir = root
-	buildCmd.Env = append(os.Environ(), "GOCACHE="+goCache)
+	buildCmd.Env = append(os.Environ(), "GOCACHE="+goCache, "GOMODCACHE="+strings.TrimSpace(string(modCache)))
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build -o %s . failed: %v\n%s", binPath, err, string(out))
 	}
@@ -495,8 +500,8 @@ Host *.prod
 Host *
   ServerAliveInterval 15
 `,
-		"a.conf": "Include b.conf\nHost app-a\n  HostName 10.0.1.1\n",
-		"b.conf": "Include a.conf\nInclude self.conf\nHost app-b\n  HostName 10.0.1.2\n",
+		"a.conf":    "Include b.conf\nHost app-a\n  HostName 10.0.1.1\n",
+		"b.conf":    "Include a.conf\nInclude self.conf\nHost app-b\n  HostName 10.0.1.2\n",
 		"self.conf": "Include self.conf\nHost app-self\n  HostName 10.0.1.3\n",
 	})
 
@@ -639,15 +644,15 @@ func TestFixtures_GitWorktreeRelativeAndBrokenGitdir(t *testing.T) {
 func TestFixtures_SSHPrivateKeyHeaderDetection(t *testing.T) {
 	env := newIsolatedFSOnlyEnv(t)
 	writeSSHConfigFixture(t, env.SSHDir, map[string]string{
-		"key_openssh":   "-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n",
-		"key_pkcs8":     "-----BEGIN PRIVATE KEY-----\nxxx\n",
-		"key_encrypted": "-----BEGIN ENCRYPTED PRIVATE KEY-----\nxxx\n",
-		"key_rsa":       "-----BEGIN RSA PRIVATE KEY-----\nxxx\n",
-		"key_ec":        "-----BEGIN EC PRIVATE KEY-----\nxxx\n",
-		"key_dsa":       "-----BEGIN DSA PRIVATE KEY-----\nxxx\n",
+		"key_openssh":     "-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n",
+		"key_pkcs8":       "-----BEGIN PRIVATE KEY-----\nxxx\n",
+		"key_encrypted":   "-----BEGIN ENCRYPTED PRIVATE KEY-----\nxxx\n",
+		"key_rsa":         "-----BEGIN RSA PRIVATE KEY-----\nxxx\n",
+		"key_ec":          "-----BEGIN EC PRIVATE KEY-----\nxxx\n",
+		"key_dsa":         "-----BEGIN DSA PRIVATE KEY-----\nxxx\n",
 		"key_openssh.pub": "ssh-ed25519 AAAA ignored\n",
-		"known_hosts":   "example.com ssh-ed25519 AAAA\n",
-		"bad\nkey":      "-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n",
+		"known_hosts":     "example.com ssh-ed25519 AAAA\n",
+		"bad\nkey":        "-----BEGIN OPENSSH PRIVATE KEY-----\nxxx\n",
 	})
 
 	got := scanSSHIdentityNamesFixture(env.SSHDir)

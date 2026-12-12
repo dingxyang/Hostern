@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
+
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,24 +14,26 @@ import (
 	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/terminal"
-	"github.com/egoist/mygo"
+
 	"github.com/egoist/mygo/ui"
 )
 
 type herdrState struct {
-	client      *herdr.Client // optional override for tests
-	binaryPath  string
-	probed      bool
-	probing     bool
-	probeKey    string
-	connected   bool
-	version     string
-	terminals   []herdr.TerminalInfo
-	lastErr     string
-	loading     bool
-	modalOpen   bool
-	pollStop    chan struct{}
-	pollRunning bool
+	statuses      map[string]*herdr.Status
+	client        *herdr.Client // optional override for tests
+	binaryPath    string
+	probed        bool
+	binaryChecked time.Time
+	connected     bool
+	version       string
+	terminals     []herdr.TerminalInfo
+	lastErr       string
+	loading       bool
+	modalOpen     bool
+	pollStop      chan struct{}
+	pollRunning   bool
+	pollInterval  time.Duration
+	binaryKey     string
 }
 
 func (a *localTerm) herdrClient() *herdr.Client {
@@ -86,49 +88,9 @@ func herdrRunEnv(extra []string) map[string]string {
 
 func (a *localTerm) ensureHerdrProbe() {
 	key := strings.TrimSpace(a.settings.prefs.HerdrCorePath)
-	if a.herdr.probing && a.herdr.probeKey == key {
-		return
+	if !a.herdr.probed || a.herdr.binaryKey != key {
+		a.refreshHerdrState()
 	}
-	if a.herdr.probed && a.herdr.probeKey == key {
-		return
-	}
-	a.herdr.probing = true
-	a.herdr.probeKey = key
-	clientOverride := a.herdr.client
-	a.runTask(func() func() {
-		var bin string
-		client := clientOverride
-		if client == nil {
-			bin = herdr.FindBinary(key)
-			client = &herdr.Client{BinaryPath: bin}
-		} else {
-			bin = client.BinaryPath
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		status, statusErr := client.ServerStatus(ctx)
-		var list []herdr.TerminalInfo
-		if statusErr == nil {
-			if res, err := client.List(ctx, false); err == nil {
-				list = res.Terminals
-			}
-		}
-		return func() {
-			a.herdr.probing = false
-			a.herdr.probed = true
-			a.herdr.binaryPath = bin
-			if statusErr == nil && status != nil {
-				a.herdr.connected = true
-				a.herdr.version = status.Version
-				a.herdr.terminals = list
-				a.herdr.lastErr = ""
-			} else {
-				a.herdr.connected = false
-				a.herdr.version = ""
-				a.herdr.terminals = nil
-			}
-		}
-	})
 }
 
 func (a *localTerm) refreshHerdrState() {
@@ -139,37 +101,54 @@ func (a *localTerm) refreshHerdrState() {
 	customPath := strings.TrimSpace(a.settings.prefs.HerdrCorePath)
 	clientOverride := a.herdr.client
 	existingBin := a.herdr.binaryPath
+	resolveBin := !a.herdr.probed || a.herdr.binaryKey != customPath || existingBin == "" && time.Since(a.herdr.binaryChecked) > time.Minute
+	connected := a.herdr.connected
 	a.runTask(func() func() {
 		client := clientOverride
 		bin := existingBin
 		if client == nil {
-			if bin == "" || customPath != "" {
+			if resolveBin {
 				bin = herdr.FindBinary(customPath)
 			}
 			client = &herdr.Client{BinaryPath: bin}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		status, statusErr := client.ServerStatus(ctx)
+		var status *herdr.ServerStatus
+		var statusErr, listErr error
 		var list []herdr.TerminalInfo
-		var listErr error
+		if !connected {
+			status, statusErr = client.ServerStatus(ctx)
+		}
 		if statusErr == nil {
 			var res *herdr.ListResult
 			res, listErr = client.List(ctx, false)
-			if listErr == nil && res != nil {
+			if listErr == nil {
 				list = res.Terminals
+			} else if connected {
+				status, statusErr = client.ServerStatus(ctx)
 			}
 		}
 		return func() {
 			a.herdr.loading = false
-			a.herdr.probed = true
-			if bin != "" {
-				a.herdr.binaryPath = bin
+			if strings.TrimSpace(a.settings.prefs.HerdrCorePath) != customPath {
+				a.refreshHerdrState()
+				return
 			}
+			a.herdr.probed = true
+			if resolveBin {
+				a.herdr.binaryChecked = time.Now()
+			}
+			a.herdr.binaryPath, a.herdr.binaryKey = bin, customPath
 			if statusErr != nil {
 				a.herdr.connected = false
 				a.herdr.version = ""
 				a.herdr.terminals = nil
+				a.herdr.statuses = nil
+				if a.workspace.restorePending && !a.workspace.restoreReported {
+					a.workspace.restoreReported = true
+					a.workspace.terminalErrors = append(a.workspace.terminalErrors, a.tr("等待连接 herdr-core 以恢复工作区：", "Waiting for herdr-core to restore the workspace: ")+a.formatError(statusErr))
+				}
 				if a.herdr.modalOpen {
 					a.herdr.lastErr = statusErr.Error()
 				}
@@ -183,7 +162,8 @@ func (a *localTerm) refreshHerdrState() {
 				a.herdr.lastErr = listErr.Error()
 				return
 			}
-			a.herdr.terminals = list
+			a.updateHerdrTerminals(list)
+			a.restoreHerdrWorkspace(list)
 			a.herdr.lastErr = ""
 		}
 	})
@@ -195,15 +175,21 @@ func (a *localTerm) syncHerdrPolling() {
 		a.stopHerdrPolling()
 		return
 	}
-	if a.herdr.pollRunning {
+	interval := 3 * time.Second
+	if !a.workspace.windowFocused && !a.herdr.modalOpen {
+		interval = 15 * time.Second
+	}
+	if a.herdr.pollRunning && a.herdr.pollInterval == interval {
 		return
 	}
+	a.stopHerdrPolling()
+	a.herdr.pollInterval = interval
 	stop := make(chan struct{})
 	a.herdr.pollStop = stop
 	a.herdr.pollRunning = true
 	update := a.update
 	go func() {
-		ticker := time.NewTicker(3 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -255,7 +241,9 @@ func (a *localTerm) startHerdrDaemon() {
 		status, err := client.EnsureRunning(ctx)
 		var list []herdr.TerminalInfo
 		if err == nil {
-			if res, lerr := client.List(ctx, false); lerr == nil && res != nil {
+			var res *herdr.ListResult
+			res, err = client.List(ctx, false)
+			if err == nil {
 				list = res.Terminals
 			}
 		}
@@ -269,7 +257,8 @@ func (a *localTerm) startHerdrDaemon() {
 			if status != nil {
 				a.herdr.version = status.Version
 			}
-			a.herdr.terminals = list
+			a.updateHerdrTerminals(list)
+			a.restoreHerdrWorkspace(list)
 			a.herdr.lastErr = ""
 		}
 	})
@@ -307,8 +296,7 @@ func (a *localTerm) herdrCounts() (totalLive, detachedLive, blockedCount int) {
 	return totalLive, detachedLive, blockedCount
 }
 
-func (a *localTerm) newHerdrTerminalFor(e store.Entry, theme *terminal.Theme) (io.ReadWriteCloser, string, error) {
-	client := a.herdrClient()
+func newHerdrTerminalFor(client *herdr.Client, e store.Entry, theme *terminal.Theme, size herdr.InitialSize) (*herdr.AttachConn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -331,26 +319,25 @@ func (a *localTerm) newHerdrTerminalFor(e store.Entry, theme *terminal.Theme) (i
 		CWD:      cwd,
 		Env:      herdrRunEnv(localProxyEnv(e)),
 		Labels:   labels,
-		Size:     &herdr.InitialSize{Cols: 80, Rows: 24},
+		Size:     &size,
 		Display:  display,
 		NoParent: true,
 		NoNotify: true,
 	}
 	created, err := client.Run(ctx, runOpts)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	conn, err := client.Attach(ctx, herdr.AttachOptions{
 		Terminal: created.Address,
-		Cols:     80,
-		Rows:     24,
-		History:  10000,
-		Display:  display,
+		Cols:     size.Cols, Rows: size.Rows,
+		History: 10000,
+		Display: display,
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return conn, created.Address, nil
+	return conn, nil
 }
 
 func (a *localTerm) attachHerdrTerminal(info herdr.TerminalInfo) {
@@ -383,13 +370,8 @@ func (a *localTerm) attachHerdrTerminal(info herdr.TerminalInfo) {
 		Name: name,
 		Path: info.CWD,
 	}
-	font := terminalFontFor(a.settings.prefs)
-	theme := a.workspace.consoleTheme
-	if theme == nil {
-		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
-	}
 	rootLeaf := newLeafPane(entry, nil)
-	rootLeaf.herdrAddress = info.Address
+	rootLeaf.herdrAddress, rootLeaf.createdMS = info.Address, info.CreatedMS
 	s := &session{
 		entryID:     entryID,
 		name:        name,
@@ -402,6 +384,18 @@ func (a *localTerm) attachHerdrTerminal(info herdr.TerminalInfo) {
 	a.activate(s)
 	a.closeHerdrModal()
 
+	a.attachHerdrPane(s, rootLeaf, info)
+}
+
+func (a *localTerm) attachHerdrPane(s *session, rootLeaf *paneNode, info herdr.TerminalInfo) {
+	name, entry := s.name, rootLeaf.launchEntry
+	launch := a.terminalLaunch()
+	theme := launch.theme
+	size := a.estimatedGrid()
+	if info.Cols > 0 && info.Rows > 0 {
+		size = herdr.InitialSize{Cols: info.Cols, Rows: info.Rows}
+	}
+	rootLeaf.initialSize = size
 	client := a.herdrClient()
 	display := herdrDisplayFor(theme)
 	a.runTask(func() func() {
@@ -409,31 +403,42 @@ func (a *localTerm) attachHerdrTerminal(info herdr.TerminalInfo) {
 		defer cancel()
 		conn, err := client.Attach(ctx, herdr.AttachOptions{
 			Terminal: info.Address,
-			Cols:     80,
-			Rows:     24,
-			History:  10000,
-			Resumed:  true,
-			Display:  display,
+			Cols:     size.Cols, Rows: size.Rows,
+			History: 10000,
+			Resumed: true,
+			Display: display,
 		})
 		var term *terminal.Terminal
+		if err == nil && (conn.Info().CreatedMS != info.CreatedMS || conn.Info().Address != info.Address) {
+			_ = conn.Close()
+			err = fmt.Errorf("terminal %s changed during attach", info.Address)
+		}
 		if err == nil {
-			term, err = a.newTerminalFromConn(entry, s, rootLeaf, font, theme, conn)
+			term, err = a.newTerminalFromConn(entry, s, rootLeaf, launch, conn)
 			if err != nil {
 				_ = conn.Close()
 			}
 		}
 		return func() {
-			s.term = term
-			rootLeaf.term = term
-			if !slices.Contains(a.workspace.tabs, s) {
-				s.close()
+			if !slices.Contains(a.workspace.tabs, s) || !s.rootPane.contains(rootLeaf) {
+				if term != nil {
+					_ = term.Close()
+				}
 				return
 			}
 			if err != nil {
-				a.closeTab(s)
+				if s.paneCount() > 1 {
+					a.closePaneNode(s, rootLeaf)
+				} else {
+					a.closeTab(s)
+				}
 				a.workspace.terminalErrors = append(a.workspace.terminalErrors,
 					fmt.Sprintf(a.tr("无法附着 %s：%s", "Could not attach %s: %s"), name, a.formatError(err)))
 				return
+			}
+			rootLeaf.term = term
+			if s.activePane == rootLeaf {
+				s.term = term
 			}
 			a.applyTerminalPrefsTo(term, a.settings.prefs)
 			if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != theme {

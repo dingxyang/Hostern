@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -9,10 +10,14 @@ import (
 )
 
 func (a *localTerm) view(c *ui.Context) {
+	a.workspace.windowW, a.workspace.windowH = c.Size()
 	a.applyTheme(c)
 	if a.workspace.openOnStart {
 		a.workspace.openOnStart = false
-		if !a.settings.prefs.SkipStartupTerminal {
+		if a.settings.prefs.HerdrCore && len(a.settings.state.Workspace) > 0 {
+			a.workspace.restorePending = true
+			a.refreshHerdrState()
+		} else if !a.settings.prefs.SkipStartupTerminal {
 			a.openLocal(c)
 		}
 	}
@@ -36,9 +41,9 @@ func (a *localTerm) view(c *ui.Context) {
 		ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 			if a.settings.open {
 				a.settingsView(c)
-			} else if a.workspace.projectView {
+			} else if a.settings.prefs.ViewMode == viewModeProjects {
 				a.projects(c)
-			} else if a.workspace.minimalView || a.workspace.sidebarHidden {
+			} else if a.settings.prefs.ViewMode == viewModeMinimal || a.workspace.sidebarHidden {
 				a.terminals(c)
 			} else {
 				split := ui.Split(c, &a.workspace.sidebar, func() { a.connections(c) }, func() { a.terminals(c) }).Fill()
@@ -85,14 +90,14 @@ func (a *localTerm) view(c *ui.Context) {
 func (a *localTerm) windowToolbar(c *ui.Context) {
 	bar := c.TitleBar()
 	label := a.tr("隐藏侧栏", "Hide sidebar")
-	if a.workspace.sidebarHidden || a.workspace.projectView || a.workspace.minimalView {
+	if a.workspace.sidebarHidden || a.settings.prefs.ViewMode == viewModeProjects || a.settings.prefs.ViewMode == viewModeMinimal {
 		label = a.tr("显示侧栏", "Show sidebar")
 	}
 	const controlWidth = 30
 	const leftPadding = 8
 	controlsEnd := bar.Left + leftPadding + controlWidth
 	tabStart := controlsEnd
-	if !a.workspace.projectView && !a.workspace.minimalView && !a.workspace.sidebarHidden {
+	if a.settings.prefs.ViewMode != viewModeProjects && a.settings.prefs.ViewMode != viewModeMinimal && !a.workspace.sidebarHidden {
 		tabStart = max(tabStart, a.workspace.sidebar+1)
 	}
 	ui.Row(c).Height(max(bar.Height, 32)).Shrink(0).AlignItems(ui.Center).
@@ -112,7 +117,7 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 			ui.Box(c).Width(tabStart - controlsEnd).Shrink(0)
 		}
 		a.terminalTabs(c)
-		if a.workspace.sidebarHidden || a.workspace.projectView || a.workspace.minimalView {
+		if a.workspace.sidebarHidden || a.settings.prefs.ViewMode == viewModeProjects || a.settings.prefs.ViewMode == viewModeMinimal {
 			ui.Spacer(c)
 			a.herdrStatusButton(c, true)
 		}
@@ -156,11 +161,15 @@ func (a *localTerm) connections(c *ui.Context) {
 			var drop store.Drop
 			scroll.Children(func() {
 				searching := strings.TrimSpace(a.tree.search) != ""
-				entries := a.filteredConnections()
-				if len(entries) == 0 && searching {
+				if a.tree.sections[0] == nil || a.tree.projectionTree != a.tree.tree || a.tree.projectionSearch != a.tree.search {
+					a.tree.sections = splitConnectionTrees(a.filteredConnections())
+					a.tree.projectionTree, a.tree.projectionSearch = a.tree.tree, a.tree.search
+				}
+				sections := a.tree.sections
+				if searching && len(sections[0][""])+len(sections[1][""])+len(sections[2][""]) == 0 {
 					ui.Text(c, a.tr("没有匹配的连接", "No matching connections")).TextColor(c.Theme().TextMuted).Margin(6)
 				}
-				sections := splitConnectionTrees(entries)
+
 				titles := [...]string{
 					a.tr("本地目录", "Local directories"),
 					a.tr("远程主机", "Remote hosts"),
@@ -535,7 +544,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 				a.cloneEntry(c, e)
 			}
 			if m.Item(a.tr("删除", "Delete")).Disabled(a.tree.savingEntries).Chosen() {
-				a.requestDelete(c, e)
+				a.modals.deleteID, a.modals.confirm = e.ID, true
 			}
 		}
 		row.ContextMenu(menu)
@@ -603,7 +612,7 @@ func (a *localTerm) terminalTabs(c *ui.Context) {
 			ui.Row(c).Height(terminalTabContentHeight).AlignItems(ui.Center).Gap(3).Children(func() {
 				// Tab menus can reorder or close sessions while their headers are built.
 				for _, s := range slices.Clone(a.workspace.tabs) {
-					if !a.workspace.projectView || a.sessionProject(s) == a.workspace.projectID {
+					if a.settings.prefs.ViewMode != viewModeProjects || a.sessionProject(s) == a.workspace.projectID {
 						a.tabHeader(c.Key(s), s)
 					}
 				}
@@ -686,7 +695,11 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 			if active {
 				label.Bold()
 			}
-			if !active && (s.hasNotification || s.hasBell) {
+			if status := a.tabHerdrStatus(s); status != nil {
+				label, color := a.herdrStatusLabel(status)
+				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(color).Tooltip(label)
+				tab.Tooltip(s.name + " · " + label)
+			} else if !active && (s.hasNotification || s.hasBell) {
 				dotColor := theme.Focus
 				if s.hasNotification {
 					dotColor = theme.Accent
@@ -1040,27 +1053,28 @@ func (a *localTerm) connectionProxyFields(c *ui.Context, form *editor) {
 	})
 }
 
-func (a *localTerm) requestDelete(c *ui.Context, e store.Entry) {
-	if a.tree.ensure().HasChildren(e.ID) {
-		a.modals.deleteID, a.modals.confirm = e.ID, true
-		return
-	}
-	if err := a.deleteEntry(e.ID); err != nil {
-		c.Toast(a.tr("无法删除条目：", "Could not delete connection: ") + a.formatError(err))
-	}
-}
-
 func (a *localTerm) confirmDelete(c *ui.Context) {
+	entry := a.tree.byID(a.modals.deleteID)
+	title := a.tr("删除条目", "Delete connection")
+	message := a.tr("删除「%s」？", "Delete “%s”?")
+	errorPrefix := a.tr("无法删除条目：", "Could not delete connection: ")
+	if entry.Kind == store.Category {
+		title = a.tr("删除分组", "Delete group")
+		errorPrefix = a.tr("无法删除分组：", "Could not delete group: ")
+		if a.tree.ensure().HasChildren(entry.ID) {
+			message = a.tr("删除「%s」及其包含的所有条目？", "Delete “%s” and all its connections?")
+		}
+	}
 	ui.Modal(c, &a.modals.confirm, func() {
 		ui.Column(c).Width(320).Gap(12).Children(func() {
-			ui.Text(c, a.tr("删除分组", "Delete group")).FontSize(interfaceTextSize(c, 17)).Bold()
-			ui.Text(c, a.tr("删除「", "Delete “")+a.tree.byID(a.modals.deleteID).Name+a.tr("」及其包含的所有条目？", "” and all its connections?"))
+			ui.Text(c, title).FontSize(interfaceTextSize(c, 17)).Bold()
+			ui.Text(c, fmt.Sprintf(message, entry.Name))
 			ui.Row(c).Justify(ui.End).Gap(8).Margin(6, 0, 0).Children(func() {
 				ui.Button(c, a.tr("取消", "Cancel")).AutoFocus().OnClick(func() { a.modals.confirm = false })
-				ui.Button(c, a.tr("删除", "Delete")).TextColor(c.Theme().Danger).OnClick(func() {
+				ui.Button(c, a.tr("确认删除", "Confirm Delete")).TextColor(c.Theme().Danger).OnClick(func() {
 					a.modals.confirm = false
-					if err := a.deleteEntry(a.modals.deleteID); err != nil {
-						c.Toast(a.tr("无法删除分组：", "Could not delete group: ") + a.formatError(err))
+					if err := a.deleteEntry(entry.ID); err != nil {
+						c.Toast(errorPrefix + a.formatError(err))
 					}
 				})
 			})

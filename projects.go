@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/sysenv"
@@ -27,7 +28,7 @@ func (a *localTerm) projectSession(id string) *session {
 }
 
 func (a *localTerm) syncProject() {
-	if !a.workspace.projectView {
+	if a.settings.prefs.ViewMode != viewModeProjects {
 		return
 	}
 	if a.workspace.active != nil {
@@ -39,6 +40,9 @@ func (a *localTerm) syncProject() {
 }
 
 func (a *localTerm) openProject(e store.Entry) {
+	if p := a.probes.gitBranches[e.Path]; p != nil {
+		p.checked = time.Time{}
+	}
 	if a.workspace.projectID == e.ID && a.workspace.active != nil {
 		a.activate(a.workspace.active)
 		return
@@ -122,33 +126,33 @@ func (a *localTerm) projects(c *ui.Context) {
 	})
 }
 
+type gitBranchProbe struct {
+	head    sysenv.GitHead
+	checked time.Time
+	pending bool
+}
+
 func (a *localTerm) ensureGitBranch(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	if a.probes.gitBranches != nil {
-		if branch, ok := a.probes.gitBranches[dir]; ok {
-			return branch
-		}
+	if a.probes.gitBranches == nil {
+		a.probes.gitBranches = make(map[string]*gitBranchProbe)
 	}
-	if a.probes.gitProbing != nil && a.probes.gitProbing[dir] {
-		return ""
+	probe := a.probes.gitBranches[dir]
+	if probe == nil {
+		probe = &gitBranchProbe{}
+		a.probes.gitBranches[dir] = probe
 	}
-	if a.probes.gitProbing == nil {
-		a.probes.gitProbing = make(map[string]bool)
+	if !probe.pending && time.Since(probe.checked) >= 5*time.Second {
+		probe.pending = true
+		old := probe.head
+		a.runTask(func() func() {
+			head := sysenv.RefreshGitHead(dir, old)
+			return func() { probe.pending = false; probe.checked = time.Now(); probe.head = head }
+		})
 	}
-	a.probes.gitProbing[dir] = true
-	a.runTask(func() func() {
-		branch := sysenv.ReadGitBranch(dir)
-		return func() {
-			delete(a.probes.gitProbing, dir)
-			if a.probes.gitBranches == nil {
-				a.probes.gitBranches = make(map[string]string)
-			}
-			a.probes.gitBranches[dir] = branch
-		}
-	})
-	return ""
+	return probe.head.Branch
 }
 
 func (a *localTerm) projectStatus(id string) (activeCount int, hasAlert bool) {

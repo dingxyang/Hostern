@@ -18,7 +18,7 @@ func sftpFavoriteGroup(s *session, p *filePane) string {
 }
 
 func (a *localTerm) sftpFavoritesMenu(c *ui.Context, m *ui.Menu, s *session, p *filePane) {
-	a.sftpFavoriteItem(c, m, s, p, store.SFTPFavorite{Path: p.dir}, a.tr("收藏当前目录", "Add Current Folder to Favorites"))
+	a.sftpFavoriteItem(c, m, s, p, store.SFTPFavorite{Path: p.Dir}, a.tr("收藏当前目录", "Add Current Folder to Favorites"))
 	favorites := a.settings.state.SFTPFavorites[sftpFavoriteGroup(s, p)]
 	if len(favorites) == 0 {
 		return

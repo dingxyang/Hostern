@@ -214,12 +214,33 @@ func NewClient(customBinary string) *Client {
 	}
 }
 
-func (c *Client) call(ctx context.Context, autoStart bool, method string, params any, out any) error {
+// watchHandshake interrupts blocked reads and writes on both sockets and hc pipes.
+func watchHandshake(ctx context.Context, conn io.Closer) func() error {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		_ = conn.Close()
+	})
+	return func() error {
+		if !stop() {
+			<-done
+		}
+		return ctx.Err()
+	}
+}
+
+func (c *Client) call(ctx context.Context, autoStart bool, method string, params any, out any) (err error) {
 	conn, err := c.dial(ctx, autoStart)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	finish := watchHandshake(ctx, conn)
+	defer func() {
+		if ctxErr := finish(); ctxErr != nil {
+			err = ctxErr
+		}
+	}()
 
 	if params == nil {
 		params = struct{}{}

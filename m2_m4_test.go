@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	palettematch "github.com/dingxyang/localterm/internal/palette"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/sysenv"
 	"github.com/dingxyang/localterm/internal/terminal"
@@ -141,10 +142,10 @@ func TestCommandPaletteFuzzySearchAndMRU(t *testing.T) {
 	if len(items) < 2 {
 		t.Fatalf("expected tab + ssh + sftp matches for 'prod', got %d", len(items))
 	}
-	if _, ok := fuzzyMatch("hstrn", "Hostern Repo"); !ok {
+	if _, ok := palettematch.Match("hstrn", "Hostern Repo"); !ok {
 		t.Fatal("expected subsequence fuzzy match to succeed")
 	}
-	if _, ok := fuzzyMatch("zzz", "Hostern Repo"); ok {
+	if _, ok := palettematch.Match("zzz", "Hostern Repo"); ok {
 		t.Fatal("expected non-matching query to fail")
 	}
 }

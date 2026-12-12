@@ -41,7 +41,7 @@ func TestRemoteFilePreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files.remote.show(dir, items)
+	files.remote.Show(dir, items)
 	source := &session{name: "SFTP · Example", files: files}
 	app := &localTerm{workspace: workspaceState{tabs: []*session{source}, active: source, sidebarHidden: true}}
 	view := ui.NewTester(app.view, 920, 560)

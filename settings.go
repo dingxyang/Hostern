@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/sysenv"
 	"github.com/dingxyang/localterm/internal/terminal"
@@ -143,7 +145,39 @@ func (a *localTerm) ensureGhosttyThemes() {
 	})
 }
 
+type draftExecutableProbe struct {
+	command, customPath, resolved string
+	ready                         bool
+}
+
+// Keep draft probe results local to the editor, including while a saved
+// launcher for the same command is active elsewhere in the window.
+func (a *localTerm) draftExecutable(id, command, customPath string) *draftExecutableProbe {
+	command, customPath = strings.TrimSpace(command), strings.TrimSpace(customPath)
+	if p := a.settings.draftProbes[id]; p != nil && p.command == command && p.customPath == customPath {
+		return p
+	}
+	if a.settings.draftProbes == nil {
+		a.settings.draftProbes = make(map[string]*draftExecutableProbe)
+	}
+	p := &draftExecutableProbe{command: command, customPath: customPath}
+	a.settings.draftProbes[id] = p
+	extended := a.probes.useExtendedAgentPATH
+	a.runTask(func() func() {
+		var resolved string
+		if id == "hc" && customPath == "" {
+			resolved = herdr.FindBinary("")
+		} else if command != "" {
+			opts := sysenv.DefaultProbeOptions(map[string]string{command: customPath}, extended)
+			resolved = sysenv.ProbeExecutables(context.Background(), []string{command}, opts)[command]
+		}
+		return func() { p.resolved, p.ready = resolved, true }
+	})
+	return p
+}
+
 func (a *localTerm) openSettings() {
+	a.settings.draftProbes = nil
 	a.settings.draft = a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
 	a.settings.draft.ViewMode = a.currentViewMode()
 	a.settings.search = ""
@@ -249,9 +283,10 @@ func (a *localTerm) saveSettings() {
 		a.settings.err = a.tr("无法保存设置：", "Could not save settings: ") + a.formatError(err)
 		return
 	}
+	prevMode := a.currentViewMode()
 	prevLang := a.settings.prefs.Language
 	a.settings.prefs = next
-	if next.ViewMode != a.currentViewMode() {
+	if next.ViewMode != prevMode {
 		a.applyViewMode(next.ViewMode)
 	}
 	a.settings.err = ""
@@ -662,8 +697,16 @@ func (a *localTerm) settingsAppearance(c *ui.Context) {
 				})
 				ui.Text(c, a.tr("开启后，本地终端与 Agent CLI（codex / claude / agy）由 herdr-core 托管，关闭页签或重启应用后仍继续运行。", "When enabled, local terminals and Agent CLIs (codex / claude / agy) run inside herdr-core and keep running after closing tabs or restarting.")).
 					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+				ui.Checkbox(c, &a.settings.draft.HerdrNotify, a.tr("后台终端等待确认、完成或出错时通知", "Notify when a background terminal needs approval, finishes, or fails"))
 				statusText := a.tr("未检测到 hc（需安装 herdr-core）", "hc not detected (install herdr-core first)")
-				if a.herdr.connected {
+				if strings.TrimSpace(a.settings.draft.HerdrCorePath) != strings.TrimSpace(a.settings.prefs.HerdrCorePath) {
+					p := a.draftExecutable("hc", "hc", a.settings.draft.HerdrCorePath)
+					if !p.ready {
+						statusText = a.tr("正在检测 hc…", "Checking hc…")
+					} else if p.resolved != "" {
+						statusText = a.tr("已检测到 hc：", "Detected hc: ") + p.resolved
+					}
+				} else if a.herdr.connected {
 					total, detached, _ := a.herdrCounts()
 					statusText = a.tr("herdr-core 已连接", "herdr-core connected") + " · v" + a.herdr.version +
 						" (" + strconv.Itoa(total) + a.tr(" 运行中 / ", " running / ") + strconv.Itoa(detached) + a.tr(" 后台)", " detached)")

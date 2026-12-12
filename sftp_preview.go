@@ -52,7 +52,7 @@ type filePreview struct {
 
 func (a *localTerm) openFilePreview(source *session, item os.FileInfo) {
 	f := source.files
-	if f.client == nil || f.busy || f.remote.dir == "" || !item.Mode().IsRegular() || !sftpfs.ValidFileName(item.Name()) {
+	if f.client == nil || f.busy || f.remote.Dir == "" || !item.Mode().IsRegular() || !sftpfs.ValidFileName(item.Name()) {
 		return
 	}
 	loc := f.location(&f.remote)

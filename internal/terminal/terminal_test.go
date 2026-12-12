@@ -883,3 +883,20 @@ func TestControlKeyFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchPhysicalColumns(t *testing.T) {
+	loadLib(t)
+	grid, err := vt.NewTerminal(12, 2, vt.Effects{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grid.Free()
+	grid.Write([]byte("中e\u0301🙂x\r\nnext\r\nlast"))
+	term := &Terminal{term: grid}
+	for query, span := range map[string][2]int{"中": {0, 2}, "\u0301": {2, 3}, "🙂": {3, 5}, "x$": {5, 6}, "中e": {0, 3}} {
+		got, err := term.Search(query, true)
+		if err != nil || len(got) != 1 || got[0] != (SearchMatch{0, span[0], span[1]}) {
+			t.Errorf("Search(%q) = %v, %v", query, got, err)
+		}
+	}
+}

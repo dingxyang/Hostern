@@ -342,8 +342,12 @@ func (t *Terminal) ScrollToRow(row int) {
 
 // CellAt returns the cell at column x of row y of the viewport.
 func (t *Terminal) CellAt(x, y int) (GridRef, bool) {
+	return t.cellAt(1, x, y)
+}
+
+func (t *Terminal) cellAt(tag int32, x, y int) (GridRef, bool) {
 	ref := GridRef{size: unsafe.Sizeof(GridRef{})}
-	p := point{tag: 1, x: uint16(max(0, min(x, 0xFFFF))), y: uint32(max(y, 0))}
+	p := point{tag: tag, x: uint16(max(0, min(x, 0xFFFF))), y: uint32(max(y, 0))}
 	return ref, terminalGridRef(t.h, p, &ref) == 0
 }
 
@@ -357,29 +361,52 @@ func (t *Terminal) SetResizePullBack(v bool) {
 // RowText returns the text of row y of the viewport, and the column of
 // each of its runes.
 func (t *Terminal) RowText(y int) (text []rune, cols []int) {
+	t.visitRow(1, y, func(col, width int, cps []uint32) bool {
+		for _, cp := range cps {
+			text, cols = append(text, rune(cp)), append(cols, col)
+		}
+		return true
+	})
+	return text, cols
+}
+
+// VisitScreenRow visits grapheme cells in an absolute row including scrollback.
+// The callback can stop at the last cell of interest by returning false.
+func (t *Terminal) VisitScreenRow(y int, visit func(col, width int, cps []uint32) bool) {
+	t.visitRow(2, y, visit)
+}
+
+func (t *Terminal) visitRow(tag int32, y int, visit func(col, width int, cps []uint32) bool) {
 	c, _ := t.Size()
-	var buf [16]uint32
+	buf := make([]uint32, 16)
 	for x := range c {
-		ref, found := t.CellAt(x, y)
+		ref, found := t.cellAt(tag, x, y)
 		if !found {
 			break
 		}
+		width := 1
 		var raw uint64
 		if ok(call(fnGridRefCell, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&raw)))) {
-			if w := Wide(cell.wide.of(raw)); w == SpacerTail || w == SpacerHead {
+			switch Wide(cell.wide.of(raw)) {
+			case SpacerTail, SpacerHead:
 				continue
+			case WideChar:
+				width = 2
 			}
 		}
 		var n uintptr
-		if !ok(call(fnGridRefGraphemes, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))) || n == 0 {
-			text, cols = append(text, ' '), append(cols, x)
-			continue
+		r := call(fnGridRefGraphemes, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))
+		if Result(int32(r)) == OutOfSpace && n > uintptr(len(buf)) {
+			buf = make([]uint32, n)
+			r = call(fnGridRefGraphemes, uintptr(unsafe.Pointer(&ref)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))
 		}
-		for _, r := range buf[:n] {
-			text, cols = append(text, rune(r)), append(cols, x)
+		if !ok(r) || n == 0 {
+			buf[0], n = ' ', 1
+		}
+		if !visit(x, width, buf[:n]) {
+			break
 		}
 	}
-	return text, cols
 }
 
 // Hyperlink returns the URI of the hyperlink (OSC 8) of a cell, or "".

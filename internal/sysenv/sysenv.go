@@ -309,6 +309,31 @@ func intString(n int) string {
 // ReadGitBranch reads the current Git branch (or short detached HEAD commit) for dir
 // by inspecting .git/HEAD directly without spawning subprocesses.
 func ReadGitBranch(dir string) string {
+	return RefreshGitHead(dir, GitHead{}).Branch
+}
+
+type GitHead struct {
+	Branch string
+	path   string
+	info   os.FileInfo
+}
+
+func RefreshGitHead(dir string, old GitHead) GitHead {
+	path := gitHeadPath(dir)
+	if path == "" {
+		return GitHead{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return GitHead{}
+	}
+	if old.path == path && old.info != nil && os.SameFile(old.info, info) && old.info.Size() == info.Size() && old.info.ModTime() == info.ModTime() {
+		return old
+	}
+	return GitHead{Branch: parseGitHead(path), path: path, info: info}
+}
+
+func gitHeadPath(dir string) string {
 	if dir == "" {
 		return ""
 	}
@@ -334,7 +359,7 @@ func ReadGitBranch(dir string) string {
 				}
 			}
 			if headPath != "" {
-				return parseGitHead(headPath)
+				return headPath
 			}
 			return ""
 		}

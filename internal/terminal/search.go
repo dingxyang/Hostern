@@ -3,6 +3,7 @@ package terminal
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -39,20 +40,48 @@ func (t *Terminal) Search(query string, useRegex bool) ([]SearchMatch, error) {
 	} else {
 		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
 	}
-	lines := t.Lines()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.term == nil {
+		return nil, nil
+	}
+	lines := t.term.Lines()
 	var matches []SearchMatch
 	for row, line := range lines {
 		locs := re.FindAllStringIndex(line, -1)
+		locs = slices.DeleteFunc(locs, func(loc []int) bool { return loc[0] == loc[1] })
+		if len(locs) == 0 {
+			continue
+		}
+		if strings.IndexFunc(line, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			// Translate sorted regexp byte offsets in a single pass through
+			// the matching prefix. Partial graphemes highlight the full cell.
+			i, offset, startCol := 0, 0, 0
+			t.term.VisitScreenRow(row, func(col, width int, cps []uint32) bool {
+				next := offset
+				for _, cp := range cps {
+					next += utf8.RuneLen(rune(cp))
+				}
+				for i < len(locs) && locs[i][0] < next {
+					if locs[i][0] >= offset {
+						startCol = col
+					}
+					if locs[i][1] > next {
+						break
+					}
+					locs[i][0], locs[i][1] = startCol, col+width
+					i++
+				}
+				offset = next
+				return i < len(locs)
+			})
+			locs = locs[:i]
+		}
 		for _, loc := range locs {
-			if loc[0] == loc[1] {
-				continue
-			}
-			startCol := utf8.RuneCountInString(line[:loc[0]])
-			endCol := startCol + utf8.RuneCountInString(line[loc[0]:loc[1]])
 			matches = append(matches, SearchMatch{
 				Row:      row,
-				StartCol: startCol,
-				EndCol:   endCol,
+				StartCol: loc[0],
+				EndCol:   loc[1],
 			})
 		}
 	}

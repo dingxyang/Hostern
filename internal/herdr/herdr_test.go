@@ -158,12 +158,12 @@ func (s *mockHerdrServer) handleFramed(conn net.Conn, br *bufio.Reader) {
 	})
 	idRaw, _ := json.Marshal(req.ID)
 	respPayload, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: idRaw, Result: resRaw})
+	_ = writeFrame(conn, streamCh, frameData, []byte("hello-first-paint\r\n"))
 	if err := writeFrame(conn, 0, frameData, respPayload); err != nil {
 		return
 	}
 
 	// Send first paint + large chunk to trigger credit replenishment.
-	_ = writeFrame(conn, streamCh, frameData, []byte("hello-first-paint\r\n"))
 	_ = writeFrame(conn, streamCh, frameData, bytes.Repeat([]byte("A"), 20<<10))
 
 	for {
@@ -237,7 +237,9 @@ func TestClientRPCAndFramedAttach(t *testing.T) {
 		t.Fatalf("unexpected created: %+v", created)
 	}
 
-	ac, err := client.Attach(ctx, AttachOptions{
+	attachCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ac, err := client.Attach(attachCtx, AttachOptions{
 		Terminal: "t1",
 		Cols:     120,
 		Rows:     40,
@@ -246,6 +248,7 @@ func TestClientRPCAndFramedAttach(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
+	cancel()
 	if ac.Address() != "t1" {
 		t.Fatalf("expected address t1, got %q", ac.Address())
 	}
@@ -312,5 +315,40 @@ func TestClientRPCAndFramedAttach(t *testing.T) {
 	}
 	if killed.State != "finished" {
 		t.Fatalf("expected finished state, got %q", killed.State)
+	}
+}
+
+func TestSilentPeerCancellation(t *testing.T) {
+	for _, method := range []string{"rpc", "attach"} {
+		t.Run(method, func(t *testing.T) {
+			local, peer := net.Pipe()
+			defer peer.Close()
+			client := &Client{DialFunc: func(context.Context, bool) (io.ReadWriteCloser, error) { return local, nil }}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				if method == "rpc" {
+					_, err := client.ServerStatus(ctx)
+					done <- err
+				} else {
+					_, err := client.Attach(ctx, AttachOptions{})
+					done <- err
+				}
+			}()
+			_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+			if _, err := bufio.NewReader(peer).ReadBytes('\n'); err != nil {
+				t.Fatal(err)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err != context.Canceled {
+					t.Fatalf("got %v, want cancellation", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("blocked after cancellation")
+			}
+		})
 	}
 }

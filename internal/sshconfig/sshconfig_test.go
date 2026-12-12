@@ -104,7 +104,7 @@ func TestBuildSSHAndSFTPMasterArgs(t *testing.T) {
 		t.Fatalf("BuildSSHArgs failed: %v", err)
 	}
 	wantSSH := []string{
-		"/usr/bin/ssh", "-tt",
+		SSHBinary(), "-tt",
 		"-l", "deploy",
 		"-p", "2222",
 		"-i", "~/.ssh/id_prod",

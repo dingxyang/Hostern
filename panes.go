@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo"
@@ -30,6 +32,8 @@ type paneNode struct {
 	term         *terminal.Terminal
 	view         ui.Handle
 	launchEntry  store.Entry
+	initialSize  herdr.InitialSize
+	createdMS    uint64
 	herdrAddress string
 	reconnecting bool
 }
@@ -298,6 +302,15 @@ func (a *localTerm) splitActiveTab(axis splitAxis) {
 		return
 	}
 	newLeaf := newLeafPane(entry, nil)
+	newLeaf.initialSize = a.estimatedGrid()
+	if target.term != nil {
+		newLeaf.initialSize.Cols, newLeaf.initialSize.Rows = target.term.Size()
+	}
+	if axis == splitVertical {
+		newLeaf.initialSize.Rows = max(1, newLeaf.initialSize.Rows/2)
+	} else {
+		newLeaf.initialSize.Cols = max(1, newLeaf.initialSize.Cols/2)
+	}
 	defaultSize := float32(360)
 	if axis == splitVertical {
 		defaultSize = 240
@@ -317,13 +330,10 @@ func (a *localTerm) splitActiveTab(axis splitAxis) {
 	s.setActivePane(newLeaf)
 	a.focusActiveTerminal()
 
-	font := terminalFontFor(a.settings.prefs)
-	theme := a.workspace.consoleTheme
-	if theme == nil {
-		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
-	}
+	launch := a.terminalLaunch()
+	theme := launch.theme
 	a.runTask(func() func() {
-		term, err := a.newTerminalFor(entry, s, newLeaf, font, theme)
+		term, info, err := a.newTerminalFor(entry, s, newLeaf, launch)
 		return func() {
 			if !slices.Contains(a.workspace.tabs, s) || !s.rootPane.contains(newLeaf) {
 				if term != nil {
@@ -337,6 +347,7 @@ func (a *localTerm) splitActiveTab(axis splitAxis) {
 					fmt.Sprintf(a.tr("无法分屏打开 %s：%s", "Could not split %s: %s"), entry.Name, a.formatError(err)))
 				return
 			}
+			newLeaf.herdrAddress, newLeaf.createdMS = info.Address, info.CreatedMS
 			newLeaf.term = term
 			if s.activePane == newLeaf {
 				s.term = term
@@ -398,15 +409,13 @@ func (a *localTerm) reconnectPane(s *session, node *paneNode) {
 	if entry.Kind == "" {
 		return
 	}
+	node.initialSize.Cols, node.initialSize.Rows = node.term.Size()
 	oldTerm := node.term
 	node.reconnecting = true
-	font := terminalFontFor(a.settings.prefs)
-	theme := a.workspace.consoleTheme
-	if theme == nil {
-		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
-	}
+	launch := a.terminalLaunch()
+	theme := launch.theme
 	a.runTask(func() func() {
-		term, err := a.newTerminalFor(entry, s, node, font, theme)
+		term, info, err := a.newTerminalFor(entry, s, node, launch)
 		return func() {
 			node.reconnecting = false
 			if !slices.Contains(a.workspace.tabs, s) || (s.rootPane != nil && !s.rootPane.contains(node)) {
@@ -420,6 +429,7 @@ func (a *localTerm) reconnectPane(s *session, node *paneNode) {
 					fmt.Sprintf(a.tr("无法重新连接 %s：%s", "Could not reconnect %s: %s"), entry.Name, a.formatError(err)))
 				return
 			}
+			node.herdrAddress, node.createdMS = info.Address, info.CreatedMS
 			node.term = term
 			if s.activePane == node || s.rootPane == node {
 				s.term = term
@@ -442,7 +452,7 @@ func (a *localTerm) duplicateTab(s *session) {
 	}
 	if s.files != nil {
 		if s.files.localOnly {
-			a.launchLocalFiles(s.files.local.dir, s.entryID)
+			a.launchLocalFiles(s.files.local.Dir, s.entryID)
 		} else if e := a.tree.byID(s.entryID); e.Kind == store.Host {
 			a.launchSFTP(e)
 		}
@@ -549,6 +559,10 @@ func (a *localTerm) closeTerminalSearch(s *session) {
 	if s == nil {
 		return
 	}
+	if s.searchTimer != nil {
+		s.searchTimer.Stop()
+	}
+	s.searchTerm = nil
 	s.searchOpen = false
 	s.searchMatches = nil
 	s.searchCurrent = 0
@@ -564,6 +578,7 @@ func (a *localTerm) runTerminalSearch(s *session, jump bool) {
 	if term == nil {
 		return
 	}
+	s.searchTerm = term
 	s.lastSearchQuery = s.searchQuery
 	s.lastSearchRegex = s.searchRegex
 	if s.searchQuery == "" {
@@ -607,7 +622,7 @@ func (a *localTerm) renderTerminalSearch(c *ui.Context, s *session) {
 		regexBtn := ui.Button(c, ".*").Tooltip(a.tr("正则表达式", "Regular expression")).
 			Selected(s.searchRegex).OnClick(func() {
 			s.searchRegex = !s.searchRegex
-			a.runTerminalSearch(s, true)
+
 		})
 		if s.searchRegex {
 			regexBtn.Background(theme.Selection).TextColor(theme.Text)
@@ -619,9 +634,27 @@ func (a *localTerm) renderTerminalSearch(c *ui.Context, s *session) {
 			a.closeTerminalSearch(s)
 			return
 		}
-		if s.searchQuery != s.lastSearchQuery || s.searchRegex != s.lastSearchRegex {
-			s.searchCurrent = 0
-			a.runTerminalSearch(s, true)
+		if s.searchQuery != s.lastSearchQuery || s.searchRegex != s.lastSearchRegex || s.searchTerm != s.activeTerm() {
+			if s.searchTimer != nil {
+				s.searchTimer.Stop()
+			}
+			if s.searchTerm != nil {
+				s.searchTerm.SetSearchHighlight(nil, 0)
+			}
+			s.searchCurrent, s.searchMatches, s.searchErr = 0, nil, ""
+			term, query, regex := s.activeTerm(), s.searchQuery, s.searchRegex
+			s.searchTerm, s.lastSearchQuery, s.lastSearchRegex = term, query, regex
+			if a.update == nil || query == "" {
+				a.runTerminalSearch(s, true)
+			} else {
+				s.searchTimer = time.AfterFunc(100*time.Millisecond, func() {
+					a.update(func() {
+						if s.searchOpen && s.searchQuery == query && s.searchRegex == regex && s.activeTerm() == term && slices.Contains(a.workspace.tabs, s) {
+							a.runTerminalSearch(s, true)
+						}
+					})
+				})
+			}
 		} else if bar.Changed() && len(s.searchMatches) > 0 {
 			if term := s.activeTerm(); term != nil {
 				idx := max(0, min(s.searchCurrent, len(s.searchMatches)-1))
@@ -635,7 +668,7 @@ func (a *localTerm) renderTerminalSearch(c *ui.Context, s *session) {
 }
 
 func (a *localTerm) visibleTabs() []*session {
-	if !a.workspace.projectView {
+	if a.settings.prefs.ViewMode != viewModeProjects {
 		return a.workspace.tabs
 	}
 	var out []*session

@@ -43,6 +43,8 @@ import (
 
 // Options configure a terminal.
 type Options struct {
+	// InitialCols and InitialRows seed the emulator before a view is laid out.
+	InitialCols, InitialRows int
 	// Command is the program the terminal runs and its arguments. Empty
 	// runs the user's shell as a login shell, as terminal apps do: $SHELL,
 	// else /bin/zsh on macOS and /bin/sh elsewhere; PowerShell on Windows.
@@ -177,10 +179,12 @@ type Terminal struct {
 
 	// curTheme is the view's theme, for the program's questions; t.mu
 	// guards it. v is the view's state, on the main thread.
-	curTheme      *Theme
-	searchMatches []SearchMatch
-	searchCurrent int
-	v             *view
+	compressedActivity uint64
+	compressed         bool
+	curTheme           *Theme
+	searchMatches      []SearchMatch
+	searchCurrent      int
+	v                  *view
 }
 
 // gridSize is the size of the screen in cells and of a cell in pixels.
@@ -203,9 +207,13 @@ func New(opts Options) (*Terminal, error) {
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
 	t := &Terminal{opts: opts, done: make(chan struct{})}
-	t.size = gridSize{80, 24, 8, 16}
+	cols, rows := opts.InitialCols, opts.InitialRows
+	if cols < 1 || rows < 1 {
+		cols, rows = 80, 24
+	}
+	t.size = gridSize{cols, rows, 8, 16}
 	var err error
-	t.term, err = vt.NewTerminal(80, 24, vt.Effects{
+	t.term, err = vt.NewTerminal(cols, rows, vt.Effects{
 		WritePTY:     func(p []byte) { t.in.push(append([]byte(nil), p...)) },
 		Bell:         func() { t.events.bells++ },
 		TitleChanged: func() { t.events.title = true },

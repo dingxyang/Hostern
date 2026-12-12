@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,11 +76,41 @@ func TestResizeAndInput(t *testing.T) {
 
 func TestClose(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("uses sh")
+		t.Skip("Unix PTY hangup")
 	}
-	p, err := Start(Options{Path: "/bin/sh", Args: []string{"sh", "-c", "sleep 30"}})
+	// A non-interactive sh cannot reset SIGHUP if its parent ignored it.
+	// Install the handler in a child and acknowledge readiness before closing.
+	if os.Getenv("HOSTERN_TEST_HUP_CHILD") == "1" {
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.Signal(1))
+		defer signal.Stop(hup)
+		_, _ = os.Stdout.Write([]byte{'+'})
+		<-hup
+		return
+	}
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
+	}
+	p, err := Start(Options{Path: exe, Args: []string{exe, "-test.run=^TestClose$"}, Env: append(os.Environ(), "HOSTERN_TEST_HUP_CHILD=1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan error, 1)
+	go func() {
+		var b [1]byte
+		_, err := io.ReadFull(p, b[:])
+		ready <- err
+	}()
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		p.Kill()
+		p.Close()
+		t.Fatal("child did not install hangup handler")
 	}
 	// Closing the terminal hangs up the process.
 	p.Close()

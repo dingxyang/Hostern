@@ -44,6 +44,26 @@ func ViewWithMenu(c *ui.Context, t *Terminal, translate func(string, string) str
 	return e
 }
 
+// MaintainBackground releases idle layout data and compresses one batch of
+// scrollback. Call on the UI thread while this terminal is hidden.
+func (t *Terminal) MaintainBackground() {
+	if t.v != nil && len(t.v.shaped.m) > 0 {
+		t.v.shaped.clear()
+	}
+	if !t.mu.TryLock() {
+		return
+	}
+	defer t.mu.Unlock()
+	if t.closed || t.term == nil {
+		return
+	}
+	activity := t.term.Activity()
+	if !t.compressed || t.compressedActivity != activity {
+		t.compressedActivity = activity
+		t.compressed = !t.term.Compress()
+	}
+}
+
 // viewOf returns the terminal's view state, made on the first frame
 // showing it.
 func (t *Terminal) viewOf(c *ui.Context) *view {

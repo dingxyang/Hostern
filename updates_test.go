@@ -41,18 +41,18 @@ func TestViewMenuSelectsWorkspaceMode(t *testing.T) {
 		t.Fatal("View menu is missing")
 	}
 	for _, mode := range workspaceViewModes {
-		if !slices.ContainsFunc(items[index].Submenu, func(item *mygo.MenuItem) bool { return item.ID == "view-mode-"+mode.id }) {
+		if !slices.ContainsFunc(items[index].Submenu, func(item *mygo.MenuItem) bool { return item.ID == "view-mode-"+string(mode.id) }) {
 			t.Fatalf("View menu is missing %s", mode.id)
 		}
 	}
 	for _, mode := range workspaceViewModes {
-		item := app.appMenu.ItemByID("view-mode-" + mode.id)
+		item := app.appMenu.ItemByID("view-mode-" + string(mode.id))
 		item.Click(item, nil)
 		if app.currentViewMode() != mode.id || !item.IsChecked() {
 			t.Fatalf("View menu did not select %s", mode.id)
 		}
 		for _, other := range workspaceViewModes {
-			if other.id != mode.id && app.appMenu.ItemByID("view-mode-"+other.id).IsChecked() {
+			if other.id != mode.id && app.appMenu.ItemByID("view-mode-"+string(other.id)).IsChecked() {
 				t.Fatalf("View menu kept %s checked after selecting %s", other.id, mode.id)
 			}
 		}

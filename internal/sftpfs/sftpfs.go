@@ -187,6 +187,14 @@ const (
 )
 
 func SortEntries(items []os.FileInfo, field SortField, desc bool) {
+	if len(items) < 2 {
+		return
+	}
+	folded := make(map[string]string, len(items))
+	for _, item := range items {
+		name := item.Name()
+		folded[name] = strings.ToLower(name)
+	}
 	slices.SortFunc(items, func(a, b os.FileInfo) int {
 		if a.IsDir() != b.IsDir() {
 			if a.IsDir() {
@@ -210,7 +218,7 @@ func SortEntries(items []os.FileInfo, field SortField, desc bool) {
 			}
 		}
 		if cmp == 0 {
-			cmp = strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name()))
+			cmp = strings.Compare(folded[a.Name()], folded[b.Name()])
 			if cmp == 0 {
 				cmp = strings.Compare(a.Name(), b.Name())
 			}

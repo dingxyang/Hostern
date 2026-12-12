@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -438,7 +439,7 @@ func TestR3_1_2_ScrollbackBoundsBehavior(t *testing.T) {
 		term.Resize(80, 10)
 		pad := strings.Repeat("x", 64)
 		for i := range count {
-			term.Feed([]byte(formatLine(i) + pad + "\r\n"))
+			term.Feed([]byte(fmt.Sprintf("line-%04d", i) + pad + "\r\n"))
 		}
 		return term.Text()
 	}
@@ -969,9 +970,10 @@ func TestR3_1_4_HoverCursorPointerFeedback(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("src/app.go:12"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("src/app.go:12"))
+	tt.Frame()
 	x, y := cellCenter(ox, oy, cw, ch, 3, 0)
 
 	tt.Move(x, y)
@@ -996,9 +998,10 @@ func TestR3_1_4_WithoutOpenLinkURLsOpenPathsIgnored(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("\x1b]8;;https://example.org/a\x1b\\osc8\x1b]8;;\x1b\\ src/app.go:12 https://go.dev"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 480, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("\x1b]8;;https://example.org/a\x1b\\osc8\x1b]8;;\x1b\\ src/app.go:12 https://go.dev"))
+	tt.Frame()
 
 	// Path should not switch cursor to pointer when OpenLink is nil.
 	xPath, yPath := cellCenter(ox, oy, cw, ch, 8, 0)
@@ -1030,7 +1033,6 @@ func TestR3_1_4_ViewWithMenuTranslateAndExtend(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("alpha beta"))
 	var extendedSel string
 	var customFired bool
 
@@ -1046,6 +1048,8 @@ func TestR3_1_4_ViewWithMenuTranslateAndExtend(t *testing.T) {
 		).Fill().AutoFocus()
 	}, 400, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("alpha beta"))
+	tt.Frame()
 
 	// Drag-select "alpha" (cols 0..4)
 	x0, y0 := cellCenter(ox, oy, cw, ch, 0, 0)
@@ -1085,9 +1089,10 @@ func TestR3_1_4_BVA_OpenLinkReturnsFalseOnLocalPathDoesNotOpenURL(t *testing.T) 
 	}
 	defer term.Close()
 
-	term.Feed([]byte("src/app.go:12"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("src/app.go:12"))
+	tt.Frame()
 	x, y := cellCenter(ox, oy, cw, ch, 2, 0)
 	tt.ClickAtWith(ui.Cmd, x, y)
 
@@ -1107,9 +1112,10 @@ func TestR3_1_4_BVA_URLPunctuationAndParenTrimming(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("see (https://example.com/a_(b)?q=1), and http://x.org/y."))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("see (https://example.com/a_(b)?q=1), and http://x.org/y."))
+	tt.Frame()
 
 	x1, y1 := cellCenter(ox, oy, cw, ch, 10, 0)
 	tt.ClickAtWith(ui.Cmd, x1, y1)
@@ -1134,9 +1140,10 @@ func TestR3_1_4_BVA_PlainWordsAndVersionNumbersNotLinks(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("version 1.2.3 plain"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("version 1.2.3 plain"))
+	tt.Frame()
 
 	for _, col := range []int{2, 9, 15} {
 		x, y := cellCenter(ox, oy, cw, ch, col, 0)
@@ -1165,9 +1172,10 @@ func TestR3_1_4_BVA_ClickWithoutCmdSelectsInsteadOfOpening(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("https://example.com src/app.go:10"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 480, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("https://example.com src/app.go:10"))
+	tt.Frame()
 
 	x, y := cellCenter(ox, oy, cw, ch, 4, 0)
 	tt.ClickAt(x, y)
@@ -1185,9 +1193,10 @@ func TestR3_1_4_BVA_MouseTrackingBypassedOnlyForLinks(t *testing.T) {
 	}
 	defer term.Close()
 
-	term.Feed([]byte("\x1b]8;;vscode://file/a.go\x1b\\edit\x1b]8;;\x1b\\ src/app.go:12\x1b[?1002h\x1b[?1006h"))
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
 	ox, oy, cw, ch := cellMetrics(t, tt)
+	term.Feed([]byte("\x1b]8;;vscode://file/a.go\x1b\\edit\x1b]8;;\x1b\\ src/app.go:12\x1b[?1002h\x1b[?1006h"))
+	tt.Frame()
 
 	xLink, yLink := cellCenter(ox, oy, cw, ch, 1, 0)
 	tt.ClickAtWith(ui.Cmd, xLink, yLink)
@@ -1201,12 +1210,4 @@ func TestR3_1_4_BVA_MouseTrackingBypassedOnlyForLinks(t *testing.T) {
 	if strings.Count(sent, "\x1b[<") != 2 || !strings.Contains(sent, ";9;1M") || !strings.Contains(sent, ";9;1m") {
 		t.Fatalf("expected mouse press+release at col 9 row 1, got %q", sent)
 	}
-}
-
-func formatLine(i int) string {
-	b := []byte("line-000\r\n")
-	b[5] = byte('0' + (i/100)%10)
-	b[6] = byte('0' + (i/10)%10)
-	b[7] = byte('0' + i%10)
-	return string(b)
 }

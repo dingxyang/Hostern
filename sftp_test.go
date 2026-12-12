@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 
 	"github.com/dingxyang/localterm/internal/sftpfs"
 	"github.com/dingxyang/localterm/internal/store"
@@ -82,7 +84,7 @@ func newTestSFTPSession(t *testing.T) (localDir, remoteDir string, f *fileSessio
 		if err != nil {
 			t.Fatal(err)
 		}
-		pane.show(dir, items)
+		pane.Show(dir, items)
 	}
 	return localDir, remoteDir, f
 }
@@ -93,15 +95,15 @@ func TestSFTPInitialRemoteDirectory(t *testing.T) {
 	if err := os.Mkdir(project, 0700); err != nil {
 		t.Fatal(err)
 	}
-	project = filepath.Join(f.remote.dir, "fixture project")
+	project = filepath.Join(f.remote.Dir, "fixture project")
 	for _, tc := range []struct {
 		name, requested, want string
 		fallback              bool
 	}{
 		{"current directory", project, project, false},
-		{"missing directory", filepath.Join(home, "missing"), f.remote.dir, true},
-		{"no reported directory", "", f.remote.dir, false},
-		{"invalid directory", "/invalid\x00path", f.remote.dir, false},
+		{"missing directory", filepath.Join(home, "missing"), f.remote.Dir, true},
+		{"no reported directory", "", f.remote.Dir, false},
+		{"invalid directory", "/invalid\x00path", f.remote.Dir, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, _, fallback, err := readInitialRemote(sftpfs.Location{Client: f.client}, tc.requested)
@@ -135,7 +137,7 @@ func TestSFTPBrowserMenus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pane.show(dir, items)
+		pane.Show(dir, items)
 	}
 
 	dataDir := t.TempDir()
@@ -179,7 +181,7 @@ func TestSFTPBrowserMenus(t *testing.T) {
 	click(t, view, "保存")
 	check(localDir, "renamed.txt", "from remote")
 	choose("renamed.txt", "复制路径")
-	if got, want := view.Clipboard(), filepath.Join(f.local.dir, "renamed.txt"); got != want {
+	if got, want := view.Clipboard(), filepath.Join(f.local.Dir, "renamed.txt"); got != want {
 		t.Fatalf("clipboard = %q, want %q", got, want)
 	}
 	choose("renamed.txt", "删除…")
@@ -197,11 +199,11 @@ func TestSFTPBrowserMenus(t *testing.T) {
 	view.Type("Test folder")
 	click(t, view, "创建")
 	choose("Test folder", "打开目录")
-	if filepath.Base(f.local.dir) != "Test folder" || !view.HasText("空文件夹") {
-		t.Fatalf("opening new folder displayed %q", f.local.dir)
+	if filepath.Base(f.local.Dir) != "Test folder" || !view.HasText("空文件夹") {
+		t.Fatalf("opening new folder displayed %q", f.local.Dir)
 	}
-	write(f.local.dir, "new local.txt", "created outside the app")
-	if err := os.Mkdir(filepath.Join(f.local.dir, "empty"), 0o755); err != nil {
+	write(f.local.Dir, "new local.txt", "created outside the app")
+	if err := os.Mkdir(filepath.Join(f.local.Dir, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	view.RightClickAt(left.X+40, left.Y+100)
@@ -220,7 +222,7 @@ func TestSFTPBrowserMenus(t *testing.T) {
 	if err := view.ChooseMenuItem("收藏当前目录"); err != nil {
 		t.Fatal(err)
 	}
-	folder := f.local.dir
+	folder := f.local.Dir
 	file := filepath.Join(folder, "new local.txt")
 	if err := app.flushPersistence(); err != nil {
 		t.Fatal(err)
@@ -238,8 +240,8 @@ func TestSFTPBrowserMenus(t *testing.T) {
 	if err := view.ChooseMenuItem(file); err != nil {
 		t.Fatal(err)
 	}
-	if f.local.dir != folder || f.local.selected != "new local.txt" {
-		t.Fatalf("favorite did not select its file: %s %s", f.local.dir, f.local.selected)
+	if f.local.Dir != folder || f.local.Selected != "new local.txt" {
+		t.Fatalf("favorite did not select its file: %s %s", f.local.Dir, f.local.Selected)
 	}
 	click(t, view, "本地 · 收藏路径")
 	if err := view.ChooseMenuItem("移除收藏", file); err != nil {
@@ -271,7 +273,7 @@ func TestSFTPDownloadConflictSymmetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.remote.show(dir, items)
+	f.remote.Show(dir, items)
 
 	tab := &session{entryID: "server-conflict", name: "SFTP · Conflict", kind: store.Host, files: f}
 	app := &localTerm{
@@ -359,5 +361,46 @@ func TestSFTPTransferDoesNotReplaceExistingFile(t *testing.T) {
 	items, err := os.ReadDir(target.Dir)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("transfer left temporary files: %v, %v", items, err)
+	}
+}
+
+func TestFilePaneLargeDirectory(t *testing.T) {
+	files := fstest.MapFS{}
+	for i := range 3000 {
+		files[fmt.Sprintf("file-%04d", i)] = &fstest.MapFile{}
+	}
+	entries, err := files.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := make([]os.FileInfo, 0, len(entries))
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = append(items, info)
+	}
+	app := &localTerm{}
+	s := &session{files: &fileSession{localOnly: true}}
+	pane := &s.files.local
+	pane.Show("/test", items)
+	view := ui.NewTester(func(c *ui.Context) { app.fileBrowser(c, s) }, 720, 530)
+	view.Frame()
+	first, last := pane.list.Visible()
+	if first != 0 || last < 1 || last > 40 {
+		t.Fatalf("visible rows %d..%d of %d", first, last, len(items))
+	}
+	if _, ok := view.Find("file-2999"); ok {
+		t.Fatal("offscreen item rendered")
+	}
+	before := pane.VisibleItems()
+	if &before[0] != &pane.VisibleItems()[0] {
+		t.Fatal("unchanged projection rebuilt")
+	}
+	pane.Filter = "2999"
+	view.Frame()
+	if _, ok := view.Find("file-2999"); !ok {
+		t.Fatal("filtered row not rendered")
 	}
 }

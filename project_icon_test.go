@@ -54,7 +54,8 @@ func TestLocalProjectIcon(t *testing.T) {
 
 	app := &localTerm{
 		tree:      newTestTreeState(t, storePath, entries...),
-		workspace: workspaceState{projectView: true, projectID: "project"},
+		settings:  settingsState{prefs: store.Preferences{ViewMode: viewModeProjects}},
+		workspace: workspaceState{projectID: "project"},
 	}
 	view := ui.NewTester(app.view, 800, 530)
 	tile, ok := view.Find("Project")

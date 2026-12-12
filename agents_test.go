@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -118,5 +119,22 @@ func TestSettingsAgentsPresetUI(t *testing.T) {
 	}
 	if len(saved.Agents) < 2 || saved.Agents[1].Arguments != "--permission-mode bypassPermissions" {
 		t.Fatalf("saved Agents[1].Arguments = %+v, want --permission-mode bypassPermissions", saved.Agents)
+	}
+}
+
+func TestDraftExecutableIgnoresLateResults(t *testing.T) {
+	updates := make(chan func(), 2)
+	app := &localTerm{update: func(f func()) { updates <- f }}
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.draftExecutable("agent:test", "test", bin)
+	first := <-updates
+	current := app.draftExecutable("agent:test", "test", filepath.Join(t.TempDir(), "missing"))
+	(<-updates)()
+	first()
+	if !current.ready || current.resolved != "" || app.settings.draftProbes["agent:test"] != current {
+		t.Fatalf("unexpected current probe: %+v", current)
 	}
 }

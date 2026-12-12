@@ -2,6 +2,8 @@ package sshconfig
 
 import (
 	"errors"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -176,13 +178,23 @@ func BuildConnectionArgs(spec ConnSpec, includeForwards bool) ([]string, error) 
 	return append(args, "--", spec.Host), nil
 }
 
-// BuildSSHArgs builds the complete `/usr/bin/ssh` command for interactive or startup-command terminals.
+func SSHBinary() string {
+	if path, err := exec.LookPath("ssh"); err == nil {
+		return path
+	}
+	if runtime.GOOS == "windows" {
+		return "ssh.exe"
+	}
+	return "/usr/bin/ssh"
+}
+
+// BuildSSHArgs builds the complete SSH command for interactive or startup-command terminals.
 func BuildSSHArgs(spec ConnSpec, startupCmd string) ([]string, error) {
 	connArgs, err := BuildConnectionArgs(spec, true)
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"/usr/bin/ssh", "-tt"}, connArgs...)
+	args := append([]string{SSHBinary(), "-tt"}, connArgs...)
 	if startupCmd != "" {
 		args = append(args, startupCmd)
 	}
@@ -197,10 +209,15 @@ func BuildSFTPMasterArgs(spec ConnSpec, socket string) ([]string, error) {
 		return nil, err
 	}
 	args := []string{
-		"/usr/bin/ssh", "-MN", "-S", socket,
-		"-o", "ControlPersist=no",
+		SSHBinary(), "-N", "-S", socket,
+		"-o", "ControlMaster=auto", "-o", "ControlPersist=60",
 		"-o", "ClearAllForwardings=yes",
 		"-o", "ForkAfterAuthentication=no",
 	}
+	extra, err := ParseExtraArgs(spec.ExtraArgs)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, extra...)
 	return append(args, connArgs...), nil
 }

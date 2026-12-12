@@ -73,6 +73,9 @@ func (a *localTerm) ensureAgentProbes() {
 		opts := sysenv.DefaultProbeOptions(customPaths, extended)
 		found := sysenv.ProbeExecutables(context.Background(), cmds, opts)
 		return func() {
+			if a.probes.agentProbeKey != key {
+				return
+			}
 			a.probes.agentsProbing = false
 			a.probes.agentsProbed = true
 			a.probes.agentPaths = found
@@ -114,7 +117,7 @@ func buildAgentStartupCommand(resolved string, ag store.AgentConfig) string {
 
 func (a *localTerm) newTerminalMenu(c *ui.Context, m *ui.Menu) {
 	project := store.Entry{}
-	if a.workspace.projectView {
+	if a.settings.prefs.ViewMode == viewModeProjects {
 		project = a.tree.byID(a.workspace.projectID)
 	}
 	if m.Item(a.tr("本地终端", "Local Terminal")).Chosen() {
@@ -137,7 +140,7 @@ func (a *localTerm) newTerminalMenu(c *ui.Context, m *ui.Menu) {
 	if project.Kind == store.Host && m.Item(a.tr("打开 SFTP", "Open SFTP")).Chosen() {
 		a.launchSFTP(project)
 	}
-	if a.workspace.minimalView {
+	if a.settings.prefs.ViewMode == viewModeMinimal {
 		children := make(map[string][]store.Entry)
 		for _, e := range a.tree.entries() {
 			children[e.Parent] = append(children[e.Parent], e)
@@ -176,7 +179,7 @@ func (a *localTerm) newTerminalMenu(c *ui.Context, m *ui.Menu) {
 		a.openSettings()
 		a.settings.tab = settingsAgentsTab
 	}
-	if a.workspace.minimalView && m.Item(a.tr("设置…", "Settings…")).Chosen() {
+	if a.settings.prefs.ViewMode == viewModeMinimal && m.Item(a.tr("设置…", "Settings…")).Chosen() {
 		a.openSettings()
 	}
 }
@@ -351,7 +354,7 @@ func toggleAgentArgPreset(args string, target agentArgPreset, all []agentArgPres
 }
 
 func (a *localTerm) settingsAgents(c *ui.Context) {
-	a.ensureAgentProbes()
+
 	theme := c.Theme()
 	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Text(c, a.tr("自定义 AI Agent CLI 启动器、可执行路径、启动参数和环境变量。", "Configure AI Agent CLI launchers, custom paths, launch arguments, and environment variables.")).
@@ -377,14 +380,15 @@ func (a *localTerm) settingsAgents(c *ui.Context) {
 		if title == "" {
 			title = a.tr("未命名 Agent", "Untitled Agent")
 		}
-		resolved := a.probes.agentPaths[strings.TrimSpace(ag.Command)]
-		installed := a.probes.agentsProbed && resolved != "" && (ag.CustomPath == "" || ag.CustomPath == resolved)
+		probe := a.draftExecutable("agent:"+ag.ID, ag.Command, ag.CustomPath)
+		resolved := probe.resolved
+		installed := resolved != ""
 
 		ui.Column(key).FillWidth().Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
 			// Card header: title + detection status pill + delete action
 			ui.Row(key).FillWidth().Padding(9, 14).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(key, title).FontSize(interfaceTextSize(key, 13)).Bold().TextColor(theme.Text).SingleLine()
-				if a.probes.agentsProbed {
+				if probe.ready {
 					dotColor := theme.TextMuted
 					textColor := theme.TextMuted
 					bgColor := theme.Background
@@ -411,9 +415,10 @@ func (a *localTerm) settingsAgents(c *ui.Context) {
 				}
 				ui.Spacer(key)
 				delBtn := ui.ButtonBase(key.Key("delete")).Height(26).Padding(0, 8).Radius(5).Center().
-					Label(a.tr("删除", "Delete")).Background(ui.Transparent).OnClick(func() {
+					Label(a.tr("删除", "Delete")).Background(ui.Transparent)
+				if delBtn.Clicked() {
 					deleteIdx = i
-				})
+				}
 				if delBtn.Hovered() {
 					delBtn.Background(theme.Surface.Mix(theme.Danger, 0.10))
 				}

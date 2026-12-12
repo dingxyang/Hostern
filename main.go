@@ -8,11 +8,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/sysenv"
 	"github.com/dingxyang/localterm/internal/terminal"
@@ -22,6 +25,8 @@ import (
 )
 
 type session struct {
+	master          *sshMaster
+	releaseMaster   func()
 	entryID         string
 	name            string
 	kind            store.EntryKind
@@ -45,6 +50,8 @@ type session struct {
 	searchErr       string
 	lastSearchQuery string
 	lastSearchRegex bool
+	searchTimer     *time.Timer
+	searchTerm      *terminal.Terminal
 }
 
 type editor struct {
@@ -63,6 +70,9 @@ type editor struct {
 }
 
 type treeState struct {
+	projectionTree       *store.Tree
+	projectionSearch     string
+	sections             [3]map[string][]store.Entry
 	storePath            string
 	storeError           error
 	savingEntries        bool
@@ -142,20 +152,21 @@ func (t *treeState) projectBitmap(e store.Entry) *ui.Bitmap {
 }
 
 type workspaceState struct {
-	tabs           []*session
-	active         *session
-	focusTab       bool
-	wasModalOpen   bool
-	terminalErrors []string
-	sidebar        float32
-	sidebarHidden  bool
-	minimalView    bool
-	projectView    bool
-	projectID      string
-	openOnStart    bool
-	consoleTheme   *terminal.Theme
-	windowFocused  bool
-	windowClosing  bool
+	tabs                            []*session
+	active                          *session
+	focusTab                        bool
+	wasModalOpen                    bool
+	terminalErrors                  []string
+	sidebar                         float32
+	sidebarHidden                   bool
+	projectID                       string
+	windowW, windowH                float32
+	restorePending, restoreReported bool
+	maintenance                     *time.Timer
+	openOnStart                     bool
+	consoleTheme                    *terminal.Theme
+	windowFocused                   bool
+	windowClosing                   bool
 }
 
 type settingsState struct {
@@ -164,6 +175,7 @@ type settingsState struct {
 	prefs                store.Preferences
 	state                store.AppState
 	draft                store.Preferences
+	draftProbes          map[string]*draftExecutableProbe
 	err                  string
 	open                 bool
 	tab                  int
@@ -203,8 +215,7 @@ type probeCache struct {
 	agentsProbed         bool
 	agentsProbing        bool
 	useExtendedAgentPATH bool
-	gitBranches          map[string]string
-	gitProbing           map[string]bool
+	gitBranches          map[string]*gitBranchProbe
 }
 
 type persistenceState struct {
@@ -214,17 +225,19 @@ type persistenceState struct {
 }
 
 type localTerm struct {
-	tree      treeState
-	workspace workspaceState
-	settings  settingsState
-	modals    modalState
-	probes    probeCache
-	savers    persistenceState
-	updates   updateState
-	herdr     herdrState
-	appMenu   *mygo.Menu
-	win       *mygo.Window
-	update    func(func())
+	masters       map[store.Entry]*sshMaster
+	masterCleanup sync.WaitGroup
+	tree          treeState
+	workspace     workspaceState
+	settings      settingsState
+	modals        modalState
+	probes        probeCache
+	savers        persistenceState
+	updates       updateState
+	herdr         herdrState
+	appMenu       *mygo.Menu
+	win           *mygo.Window
+	update        func(func())
 }
 
 func main() {
@@ -273,7 +286,7 @@ func main() {
 			app.workspace.sidebar = app.settings.state.SidebarWidth
 		}
 		app.workspace.sidebarHidden = app.settings.state.SidebarHidden
-		app.workspace.projectView = app.settings.state.ProjectView
+
 		app.workspace.projectID = app.settings.state.ProjectID
 
 		mygo.App.SetLocale(app.settings.prefs.Language)
@@ -297,6 +310,11 @@ func main() {
 		app.win.OnFocus(func() {
 			app.update(func() {
 				app.workspace.windowFocused = true
+				clear(app.probes.gitBranches)
+				app.syncHerdrPolling()
+				if app.herdr.pollRunning {
+					app.refreshHerdrState()
+				}
 				if s := app.workspace.active; s != nil {
 					s.hasBell = false
 					s.hasNotification = false
@@ -309,6 +327,7 @@ func main() {
 		app.win.OnBlur(func() {
 			app.update(func() {
 				app.workspace.windowFocused = false
+				app.syncHerdrPolling()
 			})
 		})
 		app.win.OnClose(func(e *mygo.CloseEvent) {
@@ -322,6 +341,8 @@ func main() {
 				})
 			}
 		})
+		go cleanOldSocketDirs()
+		app.scheduleMaintenance()
 		app.win.OnClosed(app.closeSessions)
 		mygo.App.OnQuit(app.closeSessions)
 		mygo.App.OnSecondInstance(func([]string, string) { app.win.Focus() })
@@ -642,7 +663,7 @@ func (a *localTerm) saveEditor(form *editor) {
 				*a.expansion(e.Parent) = true
 			}
 			a.tree.selected, form.open = e.ID, false
-			if form.addToProjects && a.workspace.projectView {
+			if form.addToProjects && a.settings.prefs.ViewMode == viewModeProjects {
 				a.openProject(e)
 			}
 		}
@@ -677,39 +698,71 @@ func (a *localTerm) deleteEntry(id string) error {
 	return nil
 }
 
-func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, font terminal.Font, theme *terminal.Theme) (*terminal.Terminal, error) {
+// Snapshot UI-owned settings before starting a terminal on a worker.
+type terminalLaunch struct {
+	prefs  store.Preferences
+	font   terminal.Font
+	theme  *terminal.Theme
+	client *herdr.Client
+	binary string
+}
+
+func (a *localTerm) terminalLaunch() terminalLaunch {
+	p := a.settings.prefs
+	theme := a.workspace.consoleTheme
+	if theme == nil {
+		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(p.Appearance), false, p.ThemeStyle), p.TerminalTheme)
+	}
+	binary := a.herdr.binaryPath
+	if strings.TrimSpace(p.HerdrCorePath) != a.herdr.binaryKey {
+		binary = ""
+	}
+	return terminalLaunch{prefs: p, font: terminalFontFor(p), theme: theme, client: a.herdr.client, binary: binary}
+}
+
+func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, launch terminalLaunch) (*terminal.Terminal, herdr.TerminalInfo, error) {
 	e, err := e.Validated()
 	if err != nil {
-		return nil, err
+		return nil, herdr.TerminalInfo{}, err
 	}
-	if e.Kind == store.Local && a.settings.prefs.HerdrCore {
-		conn, addr, herr := a.newHerdrTerminalFor(e, theme)
+	if e.Kind == store.Local && launch.prefs.HerdrCore {
+		client := launch.client
+		if client == nil {
+			bin := launch.binary
+			if bin == "" {
+				bin = herdr.FindBinary(launch.prefs.HerdrCorePath)
+			}
+			client = &herdr.Client{BinaryPath: bin}
+		}
+		size := herdr.InitialSize{Cols: 80, Rows: 24}
+		if node != nil && node.initialSize.Cols > 0 && node.initialSize.Rows > 0 {
+			size = node.initialSize
+		}
+		conn, herr := newHerdrTerminalFor(client, e, launch.theme, size)
 		if herr != nil {
-			return nil, herr
+			return nil, herdr.TerminalInfo{}, herr
 		}
-		if node != nil {
-			node.herdrAddress = addr
-		}
-		term, terr := a.newTerminalFromConn(e, s, node, font, theme, conn)
+		term, terr := a.newTerminalFromConn(e, s, node, launch, conn)
 		if terr != nil {
 			_ = conn.Close()
-			return nil, terr
+			return nil, herdr.TerminalInfo{}, terr
 		}
 		if a.update != nil {
 			a.update(func() { a.refreshHerdrState() })
 		}
-		return term, nil
+		return term, conn.Info(), nil
 	}
-	return a.newTerminalFromConn(e, s, node, font, theme, nil)
+	term, err := a.newTerminalFromConn(e, s, node, launch, nil)
+	return term, herdr.TerminalInfo{}, err
 }
 
-func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNode, font terminal.Font, theme *terminal.Theme, conn io.ReadWriteCloser) (*terminal.Terminal, error) {
-	prefs := a.settings.prefs
+func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNode, launch terminalLaunch, conn io.ReadWriteCloser) (*terminal.Terminal, error) {
+	prefs := launch.prefs
 	var termRef *terminal.Terminal
 	options := terminal.Options{
-		Theme:       theme,
+		Theme:       launch.theme,
 		Dir:         e.Path,
-		Font:        font,
+		Font:        launch.font,
 		Conn:        conn,
 		Cursor:      terminalCursorStyleFor(prefs),
 		NoBlink:     prefs.NoCursorBlink,
@@ -722,6 +775,7 @@ func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNod
 			apply := func() {
 				if a.settings.prefs.AutoTitle && !s.manualTitle && (node == nil || s.activePane == node) {
 					s.name = title
+					a.modals.palette.cached = false
 				}
 			}
 			if a.update != nil {
@@ -752,9 +806,16 @@ func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNod
 			return sysenv.OpenLocalPath(target, line, col) == nil
 		},
 	}
+	if conn != nil && node != nil {
+		options.InitialCols, options.InitialRows = node.initialSize.Cols, node.initialSize.Rows
+	}
 	if conn == nil {
 		if e.Kind == store.Host {
-			options.Command = e.SSHCommand()
+			if s != nil && s.master != nil {
+				options.Command = s.master.command(e)
+			} else {
+				options.Command = e.SSHCommand()
+			}
 			options.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
 				if mods != 0 || key != ui.KeyEnter {
 					return false
@@ -792,7 +853,7 @@ func (a *localTerm) activate(s *session) {
 	} else {
 		a.workspace.focusTab = false
 	}
-	if a.workspace.projectView && s != nil {
+	if a.settings.prefs.ViewMode == viewModeProjects && s != nil {
 		a.workspace.projectID = a.sessionProject(s)
 	}
 }
@@ -812,7 +873,7 @@ func (a *localTerm) closeTab(s *session) {
 	if a.workspace.active == s {
 		if s.preview != nil && slices.Contains(a.workspace.tabs, s.preview.source) {
 			a.activate(s.preview.source)
-		} else if a.workspace.projectView {
+		} else if a.settings.prefs.ViewMode == viewModeProjects {
 			a.activate(a.projectSession(a.workspace.projectID))
 		} else if len(a.workspace.tabs) == 0 {
 			a.activate(nil)
@@ -823,11 +884,37 @@ func (a *localTerm) closeTab(s *session) {
 	wasHerdr := s.isHerdrBacked()
 	s.close()
 	if wasHerdr {
+		a.saveHerdrWorkspace()
 		a.refreshHerdrState()
 	}
 }
 
+func (a *localTerm) scheduleMaintenance() {
+	a.workspace.maintenance = time.AfterFunc(5*time.Second, func() {
+		a.update(func() {
+			if a.workspace.maintenance == nil {
+				return
+			}
+			for _, s := range a.workspace.tabs {
+				if s != a.workspace.active {
+					for _, term := range s.allTerminals() {
+						term.MaintainBackground()
+					}
+				}
+			}
+			a.saveHerdrWorkspace()
+			a.scheduleMaintenance()
+		})
+	})
+}
 func (a *localTerm) closeSessions() {
+	if a.workspace.maintenance != nil {
+		a.workspace.maintenance.Stop()
+		a.workspace.maintenance = nil
+	}
+	if len(a.workspace.tabs) > 0 {
+		a.saveHerdrWorkspace()
+	}
 	a.stopHerdrPolling()
 	if err := a.flushPersistence(); err != nil {
 		log.Printf("flush persistence: %v", err)
@@ -836,9 +923,13 @@ func (a *localTerm) closeSessions() {
 		tab.close()
 	}
 	a.workspace.tabs, a.workspace.active = nil, nil
+	a.masterCleanup.Wait()
 }
 
 func (s *session) close() {
+	if s.searchTimer != nil {
+		s.searchTimer.Stop()
+	}
 	if s.preview != nil {
 		s.preview.cancel()
 		s.preview = nil
@@ -847,7 +938,7 @@ func (s *session) close() {
 		if s.files.cancel != nil {
 			s.files.cancel()
 		}
-		defer s.files.removeSocketDir()
+
 	}
 	closed := make(map[*terminal.Terminal]bool)
 	for _, term := range s.allTerminals() {
@@ -862,6 +953,10 @@ func (s *session) close() {
 	s.term = nil
 	s.rootPane = nil
 	s.activePane = nil
+	if s.releaseMaster != nil {
+		s.releaseMaster()
+		s.releaseMaster = nil
+	}
 }
 
 func (a *localTerm) launch(e store.Entry) {
@@ -869,16 +964,14 @@ func (a *localTerm) launch(e store.Entry) {
 }
 
 func (a *localTerm) launchSession(e store.Entry, files *fileSession) {
-	font := terminalFontFor(a.settings.prefs)
-	theme := a.workspace.consoleTheme
-	if theme == nil {
-		theme = resolveConsoleTheme(paletteFor(mygo.ThemeSource(a.settings.prefs.Appearance), false, a.settings.prefs.ThemeStyle), a.settings.prefs.TerminalTheme)
-	}
+	launch := a.terminalLaunch()
+	theme := launch.theme
 	name := e.Name
 	if files != nil {
 		name = "SFTP · " + name
 	}
 	rootLeaf := newLeafPane(e, nil)
+	rootLeaf.initialSize = a.estimatedGrid()
 	s := &session{
 		entryID:     e.ID,
 		name:        name,
@@ -888,6 +981,20 @@ func (a *localTerm) launchSession(e store.Entry, files *fileSession) {
 		rootPane:    rootLeaf,
 		activePane:  rootLeaf,
 	}
+	if e.Kind == store.Host && (runtime.GOOS != "windows" || files != nil) {
+		var err error
+		s.master, s.releaseMaster, err = a.acquireMaster(e)
+		if err != nil {
+			if files != nil {
+				files.cancel()
+			}
+			a.workspace.terminalErrors = append(a.workspace.terminalErrors, a.formatError(err))
+			return
+		}
+		if files != nil {
+			files.socket = s.master.socket
+		}
+	}
 	a.workspace.tabs = append(a.workspace.tabs, s)
 	a.activate(s)
 	if e.ID != "" {
@@ -895,13 +1002,15 @@ func (a *localTerm) launchSession(e store.Entry, files *fileSession) {
 	}
 	a.runTask(func() func() {
 		var term *terminal.Terminal
+		var info herdr.TerminalInfo
 		var err error
 		if files == nil {
-			term, err = a.newTerminalFor(e, s, rootLeaf, font, theme)
+			term, info, err = a.newTerminalFor(e, s, rootLeaf, launch)
 		} else {
-			term, err = terminal.New(terminal.Options{Theme: theme, Font: font, Command: e.SFTPMasterCommand(files.socket)})
+			term, err = terminal.New(terminal.Options{Theme: theme, Font: launch.font, Command: e.SFTPMasterCommand(files.socket)})
 		}
 		return func() {
+			rootLeaf.herdrAddress, rootLeaf.createdMS = info.Address, info.CreatedMS
 			s.term = term
 			rootLeaf.term = term
 			if !slices.Contains(a.workspace.tabs, s) {
@@ -933,55 +1042,52 @@ const (
 	viewModeMinimal  = "minimal"
 )
 
-var workspaceViewModes = [...]struct{ id, zh, en string }{
+var workspaceViewModes = [...]struct {
+	id     store.ViewMode
+	zh, en string
+}{
 	{viewModeSidebar, "侧栏视图", "Sidebar View"},
 	{viewModeProjects, "项目视图", "Project View"},
 	{viewModeMinimal, "极简模式", "Minimal Mode"},
 }
 
-func (a *localTerm) currentViewMode() string {
-	if a.workspace.projectView {
-		return viewModeProjects
-	}
-	if a.workspace.minimalView {
-		return viewModeMinimal
+func (a *localTerm) currentViewMode() store.ViewMode {
+	switch a.settings.prefs.ViewMode {
+	case viewModeMinimal, viewModeProjects:
+		return a.settings.prefs.ViewMode
 	}
 	return viewModeSidebar
 }
 
 func (a *localTerm) restoreViewMode() {
-	switch a.settings.prefs.ViewMode {
-	case viewModeProjects:
-		a.workspace.projectView = true
-		a.workspace.minimalView = false
+	if a.settings.prefs.ViewMode == "" && a.settings.state.ProjectView {
+		a.settings.prefs.ViewMode = viewModeProjects
+	}
+	if a.settings.prefs.ViewMode == viewModeProjects {
 		a.syncProject()
-	case viewModeMinimal:
-		a.workspace.minimalView = true
-		a.workspace.projectView = false
-	case viewModeSidebar:
-		a.workspace.projectView = false
-		a.workspace.minimalView = false
 	}
 }
 
-func (a *localTerm) setViewMode(mode string) {
+func (a *localTerm) setViewMode(mode store.ViewMode) {
 	if a.settings.prefs.ViewMode != mode {
 		next := a.settings.prefs
 		next.ViewMode = mode
-		if a.settings.path == "" || a.savePreferencesNow(next) == nil {
-			a.settings.prefs = next
+		if a.settings.path != "" {
+			if err := a.savePreferencesNow(next); err != nil {
+				a.workspace.terminalErrors = append(a.workspace.terminalErrors, a.formatError(err))
+				return
+			}
 		}
 	}
 	a.applyViewMode(mode)
 }
 
-func (a *localTerm) applyViewMode(mode string) {
-	a.workspace.projectView = mode == viewModeProjects
-	a.workspace.minimalView = mode == viewModeMinimal
+func (a *localTerm) applyViewMode(mode store.ViewMode) {
+	a.settings.prefs.ViewMode = mode
 	if mode == viewModeSidebar {
 		a.workspace.sidebarHidden = false
 	}
-	if a.workspace.projectView {
+	if a.settings.prefs.ViewMode == viewModeProjects {
 		a.syncProject()
 	} else if a.workspace.active == nil && len(a.workspace.tabs) > 0 {
 		a.activate(a.workspace.tabs[len(a.workspace.tabs)-1])
@@ -1004,7 +1110,7 @@ func (a *localTerm) cycleViewMode() {
 
 func (a *localTerm) openLocal(c *ui.Context) {
 	e := a.selectedEntry()
-	if !a.workspace.projectView && !a.workspace.minimalView && e.Kind == store.Local && store.CheckDirectory(e.Path) == nil {
+	if a.settings.prefs.ViewMode != viewModeProjects && a.settings.prefs.ViewMode != viewModeMinimal && e.Kind == store.Local && store.CheckDirectory(e.Path) == nil {
 		e.StartupCommand = ""
 		a.launch(e)
 		return
@@ -1056,7 +1162,7 @@ func (a *localTerm) persistWorkspaceView() {
 		next := a.settings.state.Clone()
 		next.SidebarWidth = a.workspace.sidebar
 		next.SidebarHidden = a.workspace.sidebarHidden
-		next.ProjectView = a.workspace.projectView
+
 		next.ProjectID = a.workspace.projectID
 		a.saveAppStateAsync(nil, next)
 	}

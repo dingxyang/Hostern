@@ -242,9 +242,15 @@ func (a *localTerm) settingsQuickCommands(c *ui.Context) {
 		ui.Column(key).FillWidth().Gap(6).Padding(6, 0).Children(func() {
 			ui.Row(key).AlignItems(ui.Center).Gap(6).Children(func() {
 				ui.TextInput(key, &cmd.Name).Label(a.tr("名称", "Name")).Placeholder(a.tr("命令名称", "Command name")).Grow(1).MinWidth(0)
-				ui.Button(key, "↑").Disabled(i == 0).Tooltip(a.tr("上移", "Move up")).OnClick(func() { moveUp = i })
-				ui.Button(key, "↓").Disabled(i == len(a.settings.draft.QuickCommands)-1).Tooltip(a.tr("下移", "Move down")).OnClick(func() { moveDown = i })
-				ui.Button(key, a.tr("删除", "Delete")).TextColor(c.Theme().Danger).OnClick(func() { deleteIdx = i })
+				if ui.Button(key, "↑").Disabled(i == 0).Tooltip(a.tr("上移", "Move up")).Clicked() {
+					moveUp = i
+				}
+				if ui.Button(key, "↓").Disabled(i == len(a.settings.draft.QuickCommands)-1).Tooltip(a.tr("下移", "Move down")).Clicked() {
+					moveDown = i
+				}
+				if ui.Button(key, a.tr("删除", "Delete")).TextColor(c.Theme().Danger).Clicked() {
+					deleteIdx = i
+				}
 			})
 			ui.TextArea(key, &cmd.Command).Label(a.tr("命令", "Command")).Height(54).FillWidth()
 			ui.Row(key).AlignItems(ui.Center).Gap(10).Children(func() {

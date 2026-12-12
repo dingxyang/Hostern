@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/dingxyang/localterm/internal/sftpfs"
+	"github.com/dingxyang/localterm/internal/sshconfig"
 	"github.com/dingxyang/localterm/internal/store"
+	"github.com/egoist/mygo/ui"
 	"github.com/pkg/sftp"
 )
 
@@ -39,70 +41,8 @@ type fileSession struct {
 }
 
 type filePane struct {
-	dir         string
-	input       string
-	items       []os.FileInfo
-	selected    string
-	selectedSet map[string]bool
-	sortField   sftpfs.SortField
-	sortDesc    bool
-	showHidden  bool
-	filter      string
-}
-
-func (p *filePane) show(dir string, items []os.FileInfo) {
-	p.dir, p.input, p.items, p.selected = dir, dir, items, ""
-	p.selectedSet = nil
-}
-
-func (p *filePane) isSelected(name string) bool {
-	if len(p.selectedSet) > 0 {
-		return p.selectedSet[name]
-	}
-	return p.selected != "" && p.selected == name
-}
-
-func (p *filePane) selectOnly(name string) {
-	p.selected = name
-	p.selectedSet = map[string]bool{name: true}
-}
-
-func (p *filePane) toggleSelected(name string) {
-	if p.selectedSet == nil {
-		p.selectedSet = make(map[string]bool)
-		if p.selected != "" {
-			p.selectedSet[p.selected] = true
-		}
-	}
-	if p.selectedSet[name] {
-		delete(p.selectedSet, name)
-		if p.selected == name {
-			p.selected = ""
-			for k := range p.selectedSet {
-				p.selected = k
-				break
-			}
-		}
-	} else {
-		p.selectedSet[name] = true
-		p.selected = name
-	}
-}
-
-func (p *filePane) selectedItems() []os.FileInfo {
-	var out []os.FileInfo
-	for _, item := range p.items {
-		if p.isSelected(item.Name()) {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
-func (f *fileSession) removeSocketDir() {
-	if f.socket != "" {
-		_ = os.RemoveAll(filepath.Dir(f.socket))
-	}
+	sftpfs.Pane
+	list ui.ListState
 }
 
 func (a *localTerm) launchLocalFiles(dir, entryID string) {
@@ -117,7 +57,7 @@ func (a *localTerm) launchLocalFiles(dir, entryID string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &fileSession{ctx: ctx, cancel: cancel, localOnly: true}
-	f.local.show(dir, nil)
+	f.local.Show(dir, nil)
 	s := &session{entryID: entryID, name: a.tr("本地文件管理", "Local File Manager"), kind: store.Local, files: f}
 	a.workspace.tabs = append(a.workspace.tabs, s)
 	a.activate(s)
@@ -138,14 +78,8 @@ func (a *localTerm) launchSFTPAt(e store.Entry, remoteDir string) {
 		a.fileLaunchError(err)
 		return
 	}
-	// OpenSSH needs space for a temporary suffix within the Unix socket path limit.
-	dir, err := os.MkdirTemp("/tmp", "hostern-sftp-")
-	if err != nil {
-		a.fileLaunchError(err)
-		return
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &fileSession{ctx: ctx, cancel: cancel, socket: filepath.Join(dir, "ssh"), initialRemote: remoteDir}
+	f := &fileSession{ctx: ctx, cancel: cancel, initialRemote: remoteDir}
 	a.launchSession(e, f)
 }
 
@@ -181,7 +115,7 @@ func (a *localTerm) connectFiles(s *session, host string) {
 			if f.ctx.Err() != nil {
 				return
 			}
-			f.local.show(home, items)
+			f.local.Show(home, items)
 			if err != nil {
 				f.status = a.formatError(err)
 			}
@@ -208,7 +142,7 @@ func (a *localTerm) connectFiles(s *session, host string) {
 				return
 			}
 			f.client, f.connectErr = client, err
-			f.remote.show(dir, items)
+			f.remote.Show(dir, items)
 			if usedFallback && err == nil {
 				f.status = a.tr("无法打开终端当前目录，已显示远程主目录。", "Could not open the terminal's current directory. Showing the remote home directory.")
 			}
@@ -251,8 +185,8 @@ func dialFiles(ctx context.Context, socket, host string, masterDone <-chan struc
 	}
 
 	// A failed multiplex request must fail locally instead of authenticating again.
-	cmd := exec.CommandContext(ctx, "/usr/bin/ssh", "-F", "/dev/null", "-T", "-S", socket,
-		"-o", "ControlMaster=no", "-o", "ProxyCommand=/usr/bin/false", "-s", "--", host, "sftp")
+	cmd := exec.CommandContext(ctx, sshconfig.SSHBinary(), "-F", os.DevNull, "-T", "-S", socket,
+		"-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-s", "--", host, "sftp")
 	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics
 	in, err := cmd.StdinPipe()
@@ -276,7 +210,7 @@ func dialFiles(ctx context.Context, socket, host string, masterDone <-chan struc
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
-	client, err := sftp.NewClientPipe(out, in)
+	client, err := sftp.NewClientPipe(out, in, sftp.UseConcurrentReads(true), sftp.UseConcurrentWrites(true))
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()

@@ -57,11 +57,7 @@ func (a *localTerm) fileBrowser(c *ui.Context, s *session) {
 				transferPanes = []*filePane{&f.local, &f.remote}
 			}
 			for _, p := range transferPanes {
-				selected := p.selectedItems()
-				var primary os.FileInfo
-				if len(selected) > 0 {
-					primary = selected[0]
-				}
+				selected := p.SelectedItems()
 				label := a.tr("上传 →", "Upload →")
 				if p == &f.remote {
 					label = a.tr("← 下载", "← Download")
@@ -78,7 +74,6 @@ func (a *localTerm) fileBrowser(c *ui.Context, s *session) {
 						a.transferBatch(f, paneRef, itemsRef)
 					}
 				})
-				_ = primary
 			}
 			if f.transferring {
 				ratio := 0.0
@@ -112,22 +107,13 @@ func (a *localTerm) fileBrowser(c *ui.Context, s *session) {
 	}
 }
 
-func selectedFile(p *filePane) os.FileInfo {
-	for _, item := range p.items {
-		if item.Name() == p.selected {
-			return item
-		}
-	}
-	return nil
-}
-
 func (f *fileSession) canTransfer(p *filePane, file os.FileInfo) bool {
-	return !f.transferring && !f.busy && f.client != nil && f.local.dir != "" && f.remote.dir != "" &&
+	return !f.transferring && !f.busy && f.client != nil && f.local.Dir != "" && f.remote.Dir != "" &&
 		file != nil && (file.Mode().IsRegular() || file.IsDir())
 }
 
 func (f *fileSession) canTransferItems(p *filePane, items []os.FileInfo) bool {
-	if len(items) == 0 || f.transferring || f.busy || f.client == nil || f.local.dir == "" || f.remote.dir == "" {
+	if len(items) == 0 || f.transferring || f.busy || f.client == nil || f.local.Dir == "" || f.remote.Dir == "" {
 		return false
 	}
 	for _, it := range items {
@@ -141,13 +127,13 @@ func (f *fileSession) canTransferItems(p *filePane, items []os.FileInfo) bool {
 func (a *localTerm) filePanel(c *ui.Context, s *session, p *filePane, title string) {
 	f := s.files
 	theme := c.Theme()
-	ready := p.dir != "" && !f.busy
+	ready := p.Dir != "" && !f.busy
 	isRemote := p == &f.remote
 	panel := ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).Clip().Background(theme.Background)
-	if p.dir != "" {
+	if p.Dir != "" {
 		panel.ContextMenu(func(m *ui.Menu) { a.fileContextMenu(c, m, s, p, nil) })
 	}
-	if isRemote && f.client != nil && f.remote.dir != "" {
+	if isRemote && f.client != nil && f.remote.Dir != "" {
 		if dropped := panel.DroppedFiles(); len(dropped) > 0 {
 			a.uploadDroppedFiles(f, dropped)
 		}
@@ -155,18 +141,18 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, p *filePane, title stri
 	panel.Children(func() {
 		ui.Row(c).Padding(4, 8, 2, 10).Height(32).Shrink(0).AlignItems(ui.Center).Gap(4).Children(func() {
 			ui.Text(c, title).Bold().FontSize(interfaceTextSize(c, 13)).Grow(1)
-			if isRemote && f.client != nil && p.dir != "" {
+			if isRemote && f.client != nil && p.Dir != "" {
 				ui.Button(c, a.tr("SSH 终端", "Open SSH")).Tooltip(a.tr("在此路径打开 SSH 终端", "Open SSH terminal in this remote directory")).
-					OnClick(func() { a.openSSHFromSFTP(s, p.dir) })
+					OnClick(func() { a.openSSHFromSFTP(s, p.Dir) })
 			}
-			if p.dir != "" && (!isRemote || f.client != nil) {
+			if p.Dir != "" && (!isRemote || f.client != nil) {
 				hiddenTip := a.tr("显示隐藏文件", "Show hidden files")
-				if p.showHidden {
+				if p.ShowHidden {
 					hiddenTip = a.tr("隐藏点文件", "Hide dotfiles")
 				}
 				hb := ui.ButtonBase(c).Size(24, 24).Radius(5).Center().Label(hiddenTip).Tooltip(hiddenTip).
-					Selected(p.showHidden).Background(ui.Transparent).OnClick(func() { p.showHidden = !p.showHidden })
-				if p.showHidden {
+					Selected(p.ShowHidden).Background(ui.Transparent).OnClick(func() { p.ShowHidden = !p.ShowHidden })
+				if p.ShowHidden {
 					hb.Background(theme.Selection)
 				} else if hb.Hovered() {
 					hb.Background(theme.SurfaceHover)
@@ -187,35 +173,35 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, p *filePane, title stri
 			ui.Button(c, "↑").Label(a.tr("上一级", "Parent folder")).Tooltip(a.tr("上一级", "Parent folder")).
 				Disabled(!ready).OnClick(func() { navigate("..") })
 			label := a.tr("目录路径", "Folder path")
-			input := ui.TextInput(c, &p.input).Label(title + " · " + label).Placeholder(label).Grow(1).MinWidth(0).
-				Disabled(!ready).OnSubmit(func() { navigate(p.input) })
+			input := ui.TextInput(c, &p.Input).Label(title + " · " + label).Placeholder(label).Grow(1).MinWidth(0).
+				Disabled(!ready).OnSubmit(func() { navigate(p.Input) })
 			if (isRemote || f.localOnly && ready) && a.workspace.focusTab {
 				input.Focus()
 				a.workspace.focusTab = false
 			}
-			ui.Button(c, a.tr("前往", "Go")).Disabled(!ready).OnClick(func() { navigate(p.input) })
+			ui.Button(c, a.tr("前往", "Go")).Disabled(!ready).OnClick(func() { navigate(p.Input) })
 			ui.Button(c, "↻").Label(a.tr("刷新", "Refresh")).Tooltip(a.tr("刷新", "Refresh")).
-				Disabled(!ready).OnClick(func() { navigate(p.dir) })
+				Disabled(!ready).OnClick(func() { navigate(p.Dir) })
 		})
 		ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(0, 8, 6).Shrink(0).Children(func() {
-			ui.TextInput(c, &p.filter).Label(title + " · " + a.tr("过滤", "Filter")).
+			ui.TextInput(c, &p.Filter).Label(title + " · " + a.tr("过滤", "Filter")).
 				Placeholder(a.tr("快速过滤文件名…", "Filter files…")).Grow(1).MinWidth(0)
 		})
 		sortHeader := func(label string, field sftpfs.SortField, width float32, alignEnd bool) {
 			txt := label
-			if p.sortField == field {
-				if p.sortDesc {
+			if p.SortField == field {
+				if p.SortDesc {
 					txt += " ↓"
 				} else {
 					txt += " ↑"
 				}
 			}
 			b := ui.ButtonBase(c.Key(field)).Height(24).Background(ui.Transparent).Label(label).OnClick(func() {
-				if p.sortField == field {
-					p.sortDesc = !p.sortDesc
+				if p.SortField == field {
+					p.SortDesc = !p.SortDesc
 				} else {
-					p.sortField = field
-					p.sortDesc = false
+					p.SortField = field
+					p.SortDesc = false
 				}
 			})
 			if width > 0 {
@@ -244,59 +230,53 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, p *filePane, title stri
 		})
 		ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
 
-		visible := sftpfs.FilterEntries(p.items, sftpfs.FilterOptions{
-			Query:      p.filter,
-			ShowHidden: p.showHidden,
-		})
-		sftpfs.SortEntries(visible, p.sortField, p.sortDesc)
-
-		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			if len(visible) == 0 && p.dir != "" && (!f.localOnly || !f.busy) {
-				emptyMsg := a.tr("空文件夹", "Empty folder")
-				if strings.TrimSpace(p.filter) != "" {
-					emptyMsg = a.tr("没有匹配的文件", "No matching files")
-				}
-				ui.Text(c, emptyMsg).TextColor(theme.TextMuted).Margin(12, 12)
+		visible := p.VisibleItems()
+		if len(visible) == 0 && p.Dir != "" && (!f.localOnly || !f.busy) {
+			emptyMsg := a.tr("空文件夹", "Empty folder")
+			if strings.TrimSpace(p.Filter) != "" {
+				emptyMsg = a.tr("没有匹配的文件", "No matching files")
 			}
-			for _, item := range visible {
-				name := item.Name()
-				key := c.Key(name)
-				sel := p.isSelected(name)
-				row := ui.ButtonBase(key).Height(29).FillWidth().PaddingX(12).Gap(8).AlignItems(ui.Center).
-					Label(name).Tooltip(name).Selected(sel).Background(ui.Transparent).
-					ContextMenu(func(m *ui.Menu) { a.fileContextMenu(c, m, s, p, item) }).
-					OnClick(func() {
-						if c.Modifiers()&ui.Super != 0 {
-							p.toggleSelected(name)
-						} else {
-							p.selectOnly(name)
-						}
-					})
-				if sel {
-					row.Background(theme.Selection)
-				} else if row.Hovered() {
-					row.Background(theme.SurfaceHover)
-				}
-				isDir := item.IsDir() || item.Mode()&os.ModeSymlink != 0
-				if ready && (isDir || isRemote && item.Mode().IsRegular()) && (row.DoubleClicked() || row.Shortcut(0, ui.KeyEnter)) {
-					if isDir {
-						navigate(name)
+			ui.Text(c, emptyMsg).TextColor(theme.TextMuted).Margin(12, 12)
+		}
+		ui.List(c, &p.list, len(visible), func(i int) {
+			item := visible[i]
+			name := item.Name()
+			key := c.Key(name)
+			sel := p.IsSelected(name)
+			row := ui.ButtonBase(key).Height(29).FillWidth().PaddingX(12).Gap(8).AlignItems(ui.Center).
+				Label(name).Tooltip(name).Selected(sel).Background(ui.Transparent).
+				ContextMenu(func(m *ui.Menu) { a.fileContextMenu(c, m, s, p, item) }).
+				OnClick(func() {
+					if c.Modifiers()&ui.Super != 0 {
+						p.ToggleSelected(name)
 					} else {
-						a.openFilePreview(s, item)
+						p.SelectOnly(name)
 					}
-				}
-				row.Children(func() {
-					sftpItemIcon(key, item)
-					ui.Text(key, name).SingleLine().Grow(1).MinWidth(0).FontSize(interfaceTextSize(c, 12))
-					ui.Text(key, sftpItemSize(item)).SingleLine().Width(sftpSizeWidth).Shrink(0).TextAlign(ui.End).
-						FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
-					ui.Text(key, sftpItemTime(item)).SingleLine().Width(sftpTimeWidth).Shrink(0).TextAlign(ui.End).
-						FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
-					ui.Text(key, item.Mode().Perm().String()).SingleLine().Width(sftpPermWidth).Shrink(0).TextAlign(ui.End).
-						FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
 				})
+			if sel {
+				row.Background(theme.Selection)
+			} else if row.Hovered() {
+				row.Background(theme.SurfaceHover)
 			}
-		})
+			isDir := item.IsDir() || item.Mode()&os.ModeSymlink != 0
+			if ready && (isDir || isRemote && item.Mode().IsRegular()) && (row.DoubleClicked() || row.Shortcut(0, ui.KeyEnter)) {
+				if isDir {
+					navigate(name)
+				} else {
+					a.openFilePreview(s, item)
+				}
+			}
+			row.Children(func() {
+				sftpItemIcon(key, item)
+				ui.Text(key, name).SingleLine().Grow(1).MinWidth(0).FontSize(interfaceTextSize(c, 12))
+				ui.Text(key, sftpItemSize(item)).SingleLine().Width(sftpSizeWidth).Shrink(0).TextAlign(ui.End).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+				ui.Text(key, sftpItemTime(item)).SingleLine().Width(sftpTimeWidth).Shrink(0).TextAlign(ui.End).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+				ui.Text(key, item.Mode().Perm().String()).SingleLine().Width(sftpPermWidth).Shrink(0).TextAlign(ui.End).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+			})
+		}).Grow(1).MinHeight(0).FillWidth()
 	})
 }
 
@@ -373,13 +353,13 @@ func (a *localTerm) sftpConnectionView(c *ui.Context, s *session) {
 
 func (a *localTerm) fileContextMenu(c *ui.Context, m *ui.Menu, s *session, p *filePane, item os.FileInfo) {
 	f := s.files
-	disabled := f.busy || p.dir == ""
+	disabled := f.busy || p.Dir == ""
 	if item != nil {
 		name := item.Name()
-		if !p.isSelected(name) {
-			p.selectOnly(name)
+		if !p.IsSelected(name) {
+			p.SelectOnly(name)
 		}
-		selected := p.selectedItems()
+		selected := p.SelectedItems()
 		label := a.tr("上传", "Upload")
 		if p == &f.remote {
 			label = a.tr("下载", "Download")
@@ -427,16 +407,16 @@ func (a *localTerm) fileContextMenu(c *ui.Context, m *ui.Menu, s *session, p *fi
 	if m.Item(a.tr("新建文件夹…", "New Folder…")).Disabled(disabled).Chosen() {
 		f.form = &fileForm{pane: p, title: a.tr("新建文件夹", "New Folder"), open: true}
 	}
-	favorite := store.SFTPFavorite{Path: p.dir}
+	favorite := store.SFTPFavorite{Path: p.Dir}
 	if item != nil {
 		favorite = store.SFTPFavorite{Path: f.location(p).Resolve(item.Name()), File: !item.IsDir()}
 	}
-	if m.Item(a.tr("复制路径", "Copy Path")).Disabled(p.dir == "").Chosen() {
+	if m.Item(a.tr("复制路径", "Copy Path")).Disabled(p.Dir == "").Chosen() {
 		c.Services().WriteClipboard(favorite.Path)
 	}
 	a.sftpFavoriteItem(c, m, s, p, favorite, a.tr("收藏此路径", "Add Path to Favorites"))
 	if m.Item(a.tr("刷新", "Refresh")).Disabled(disabled).Chosen() {
-		a.refreshFiles(f, p, p.dir, nil)
+		a.refreshFiles(f, p, p.Dir, nil)
 	}
 }
 
@@ -470,7 +450,7 @@ func (a *localTerm) fileActionDialog(c *ui.Context, f *fileSession, form *fileFo
 						p := form.pane
 						item := form.item
 						mode := os.FileMode(parsed)
-						a.refreshFiles(f, p, p.dir, func(loc sftpfs.Location) error {
+						a.refreshFiles(f, p, p.Dir, func(loc sftpfs.Location) error {
 							return loc.Chmod(item.Name(), mode)
 						})
 					})
@@ -506,7 +486,7 @@ func (a *localTerm) fileActionDialog(c *ui.Context, f *fileSession, form *fileFo
 					form.open = false
 					p := form.pane
 					name, item, items, remove := form.name, form.item, form.items, form.remove
-					a.refreshFiles(f, p, p.dir, func(loc sftpfs.Location) error {
+					a.refreshFiles(f, p, p.Dir, func(loc sftpfs.Location) error {
 						switch {
 						case remove:
 							targets := items
@@ -538,7 +518,7 @@ func (a *localTerm) fileActionDialog(c *ui.Context, f *fileSession, form *fileFo
 }
 
 func (f *fileSession) location(p *filePane) sftpfs.Location {
-	loc := sftpfs.Location{Dir: p.dir}
+	loc := sftpfs.Location{Dir: p.Dir}
 	if p == &f.remote {
 		loc.Client = f.client
 	}
@@ -557,7 +537,7 @@ func (a *localTerm) runBackgroundTransfer(f *fileSession, destination *filePane,
 	f.transferTotal = 0
 	f.transferRate = 0
 	f.transferStart = time.Now()
-	destDir := destination.dir
+	destDir := destination.Dir
 	destLoc := f.location(destination)
 
 	var lastPublish time.Time
@@ -589,6 +569,7 @@ func (a *localTerm) runBackgroundTransfer(f *fileSession, destination *filePane,
 
 	a.runTask(func() func() {
 		err := work(tctx, onProgress)
+		cancelled := tctx.Err() == context.Canceled
 		tcancel()
 		var current string
 		var items []os.FileInfo
@@ -602,11 +583,11 @@ func (a *localTerm) runBackgroundTransfer(f *fileSession, destination *filePane,
 			}
 			f.transferring = false
 			f.transferCancel = nil
-			if readErr == nil && destination.dir == destDir {
-				destination.show(current, items)
+			if readErr == nil && destination.Dir == destDir {
+				destination.Show(current, items)
 			}
 			if err != nil {
-				if tctx.Err() == context.Canceled {
+				if cancelled {
 					f.status = a.tr("传输已取消", "Transfer cancelled")
 				} else {
 					f.status = strings.TrimSpace(a.formatError(err))
@@ -730,7 +711,7 @@ func (a *localTerm) transferBatch(f *fileSession, p *filePane, items []os.FileIn
 }
 
 func (a *localTerm) uploadDroppedFiles(f *fileSession, paths []string) {
-	if f.transferring || f.client == nil || f.remote.dir == "" || len(paths) == 0 {
+	if f.transferring || f.client == nil || f.remote.Dir == "" || len(paths) == 0 {
 		return
 	}
 	target := f.location(&f.remote)
@@ -793,7 +774,7 @@ func (a *localTerm) refreshFileSelection(f *fileSession, p *filePane, dir, selec
 }
 
 func (a *localTerm) updateFiles(f *fileSession, p *filePane, dir, selection string, change func(sftpfs.Location) error, after func()) {
-	if f.busy || p.dir == "" || dir == "" || p == &f.remote && f.client == nil {
+	if f.busy || p.Dir == "" || dir == "" || p == &f.remote && f.client == nil {
 		return
 	}
 	loc := f.location(p)
@@ -814,7 +795,7 @@ func (a *localTerm) updateFiles(f *fileSession, p *filePane, dir, selection stri
 			}
 			f.busy = false
 			if readErr == nil {
-				p.show(current, items)
+				p.Show(current, items)
 			}
 			if err != nil {
 				f.status = strings.TrimSpace(a.formatError(err))
@@ -822,10 +803,9 @@ func (a *localTerm) updateFiles(f *fileSession, p *filePane, dir, selection stri
 			}
 			f.status = ""
 			if selection != "" {
-				p.selectOnly(selection)
-				if selectedFile(p) == nil {
-					p.selected = ""
-					p.selectedSet = nil
+				p.SelectOnly(selection)
+				if p.CurrentItem() == nil {
+					p.ClearSelection()
 					f.status = a.tr("找不到收藏的文件：", "Favorite file not found: ") + filepath.Base(selection)
 				}
 			}

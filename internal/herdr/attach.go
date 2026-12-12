@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -55,6 +56,21 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) (*AttachConn, e
 	if err != nil {
 		return nil, err
 	}
+	finish := watchHandshake(ctx, raw)
+	ac, stream, err := attachHandshake(raw, opts)
+	if ctxErr := finish(); ctxErr != nil {
+		err = ctxErr
+	}
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	go ac.creditLoop()
+	go ac.readLoop(stream)
+	return ac, nil
+}
+
+func attachHandshake(raw io.ReadWriteCloser, opts AttachOptions) (*AttachConn, io.Reader, error) {
 	br := bufio.NewReaderSize(raw, 64<<10)
 
 	// 1. Switch connection into framed mode via plain JSON-RPC `hello`.
@@ -65,31 +81,25 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) (*AttachConn, e
 		Params:  helloParams{Framed: true},
 	})
 	if err != nil {
-		_ = raw.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := raw.Write(append(helloReq, '\n')); err != nil {
-		_ = raw.Close()
-		return nil, fmt.Errorf("herdr hello write: %w", err)
+		return nil, nil, fmt.Errorf("herdr hello write: %w", err)
 	}
 	helloLine, err := br.ReadBytes('\n')
 	if err != nil {
-		_ = raw.Close()
-		return nil, fmt.Errorf("herdr hello read: %w", err)
+		return nil, nil, fmt.Errorf("herdr hello read: %w", err)
 	}
 	var helloResp rpcResponse
 	if err := json.Unmarshal(helloLine, &helloResp); err != nil {
-		_ = raw.Close()
-		return nil, fmt.Errorf("herdr hello decode: %w", err)
+		return nil, nil, fmt.Errorf("herdr hello decode: %w", err)
 	}
 	if helloResp.Error != nil {
-		_ = raw.Close()
-		return nil, helloResp.Error
+		return nil, nil, helloResp.Error
 	}
 	var hr helloResult
 	if err := json.Unmarshal(helloResp.Result, &hr); err != nil || !hr.Framed {
-		_ = raw.Close()
-		return nil, errors.New("herdr-core did not enter framed mode")
+		return nil, nil, errors.New("herdr-core did not enter framed mode")
 	}
 
 	// 2. Send `terminal.attach` on channel 0 in framed mode.
@@ -100,37 +110,38 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) (*AttachConn, e
 		Params:  opts,
 	})
 	if err != nil {
-		_ = raw.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writeFrame(raw, 0, frameData, attachReq); err != nil {
-		_ = raw.Close()
-		return nil, fmt.Errorf("herdr attach write: %w", err)
+		return nil, nil, fmt.Errorf("herdr attach write: %w", err)
 	}
 
 	// 3. Read channel 0 response (buffering any early stream frames if any arrive).
+	var early bytes.Buffer
 	var attachRes AttachResult
 	for {
 		ch, kind, payload, err := readFrame(br)
 		if err != nil {
-			_ = raw.Close()
-			return nil, fmt.Errorf("herdr attach read: %w", err)
+			return nil, nil, fmt.Errorf("herdr attach read: %w", err)
+		}
+		if ch != 0 && (kind == frameData || kind == frameClose) {
+			if early.Len()+9+len(payload) > maxFramePayload {
+				return nil, nil, errors.New("herdr attach: early stream buffer exceeded")
+			}
+			_ = writeFrame(&early, ch, kind, payload)
 		}
 		if ch != 0 || kind != frameData {
 			continue
 		}
 		var resp rpcResponse
 		if err := json.Unmarshal(payload, &resp); err != nil {
-			_ = raw.Close()
-			return nil, fmt.Errorf("herdr attach decode: %w", err)
+			return nil, nil, fmt.Errorf("herdr attach decode: %w", err)
 		}
 		if resp.Error != nil {
-			_ = raw.Close()
-			return nil, resp.Error
+			return nil, nil, resp.Error
 		}
 		if err := json.Unmarshal(resp.Result, &attachRes); err != nil {
-			_ = raw.Close()
-			return nil, fmt.Errorf("herdr attach result: %w", err)
+			return nil, nil, fmt.Errorf("herdr attach result: %w", err)
 		}
 		break
 	}
@@ -145,9 +156,7 @@ func (c *Client) Attach(ctx context.Context, opts AttachOptions) (*AttachConn, e
 		creditCh: make(chan struct{}, 1),
 		doneCh:   make(chan struct{}),
 	}
-	go ac.creditLoop()
-	go ac.readLoop(br)
-	return ac, nil
+	return ac, io.MultiReader(bytes.NewReader(early.Bytes()), br), nil
 }
 
 func (a *AttachConn) creditLoop() {

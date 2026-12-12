@@ -187,7 +187,7 @@ func (a *localTerm) buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
 	viewItems := make([]*mygo.MenuItem, 0, len(workspaceViewModes)+10)
 	for _, mode := range workspaceViewModes {
 		viewItems = append(viewItems, &mygo.MenuItem{
-			ID: "view-mode-" + mode.id, Label: a.tr(mode.zh, mode.en), Type: mygo.MenuItemRadio,
+			ID: "view-mode-" + string(mode.id), Label: a.tr(mode.zh, mode.en), Type: mygo.MenuItemRadio,
 			Checked: a.currentViewMode() == mode.id,
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				change := func() {
@@ -245,7 +245,7 @@ func (a *localTerm) syncViewMenu() {
 	if a.appMenu == nil {
 		return
 	}
-	item := a.appMenu.ItemByID("view-mode-" + a.currentViewMode())
+	item := a.appMenu.ItemByID("view-mode-" + string(a.currentViewMode()))
 	if !item.IsChecked() {
 		item.SetChecked(true)
 	}

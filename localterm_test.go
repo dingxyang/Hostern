@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dingxyang/localterm/internal/sftpfs"
+	"github.com/dingxyang/localterm/internal/sshconfig"
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/dingxyang/localterm/internal/sysenv"
 	"github.com/dingxyang/localterm/internal/terminal"
@@ -347,6 +348,9 @@ func TestConnectionTreeUI(t *testing.T) {
 	if !app.modals.confirm || len(app.tree.entries()) != 4 {
 		t.Fatal("nonempty category should require confirmation")
 	}
+	if !slices.Contains(view.Texts(), "删除「运维」及其包含的所有条目？") {
+		t.Fatalf("missing subtree deletion warning: %v", view.Texts())
+	}
 	click(t, view, "取消")
 	deleteGroup()
 	view.Key(0, ui.KeyTab)
@@ -357,12 +361,60 @@ func TestConnectionTreeUI(t *testing.T) {
 	}
 }
 
+func TestConnectionTreeConfirmsLeafDeletion(t *testing.T) {
+	for _, entry := range []store.Entry{
+		{ID: "host", Kind: store.Host, Name: "测试主机", Host: "dev"},
+		{ID: "local", Kind: store.Local, Name: "测试目录", Path: t.TempDir()},
+		{ID: "group", Kind: store.Category, Name: "空分组"},
+	} {
+		t.Run(string(entry.Kind), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "connections.json")
+			if err := store.SaveEntries(path, []store.Entry{entry}); err != nil {
+				t.Fatal(err)
+			}
+			app := &localTerm{
+				tree:      newTestTreeState(t, path, entry),
+				workspace: workspaceState{sidebar: 270},
+			}
+			view := ui.NewTester(app.view, 1080, 650)
+			requestDelete := func() {
+				t.Helper()
+				if err := view.RightClick(entry.Name); err != nil {
+					t.Fatal(err)
+				}
+				if err := view.ChooseMenuItem("删除"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkEntries := func(want int) {
+				t.Helper()
+				saved, err := store.LoadEntries(path)
+				if err != nil || len(saved) != want || len(app.tree.entries()) != want {
+					t.Fatalf("want %d entries, saved = %+v, in memory = %+v, error = %v", want, saved, app.tree.entries(), err)
+				}
+			}
+
+			requestDelete()
+			checkEntries(1)
+			if !slices.Contains(view.Texts(), "删除「"+entry.Name+"」？") || !view.Focused("取消") {
+				t.Fatalf("expected a named confirmation with Cancel focused: %v", view.Texts())
+			}
+			click(t, view, "取消")
+			checkEntries(1)
+
+			requestDelete()
+			click(t, view, "确认删除")
+			checkEntries(0)
+		})
+	}
+}
+
 func TestSSHCommand(t *testing.T) {
 	remote, err := (store.Entry{Kind: store.Host, Name: "测试机", Host: "[::1]", User: "ops", Port: "02222"}).Validated()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/usr/bin/ssh", "-tt", "-l", "ops", "-p", "2222", "--", "::1"}
+	want := []string{sshconfig.SSHBinary(), "-tt", "-l", "ops", "-p", "2222", "--", "::1"}
 	if got := remote.SSHCommand(); !slices.Equal(got, want) {
 		t.Fatalf("SSH argv = %q, want %q", got, want)
 	}
@@ -372,7 +424,7 @@ exit 7`
 		t.Fatalf("SSH argv did not preserve the remote shell command: %q", got)
 	}
 	remote.IdentityFile = "~/.ssh/work key"
-	want = []string{"/usr/bin/ssh", "-tt", "-l", "ops", "-p", "2222", "-i", remote.IdentityFile, "--", "::1", remote.StartupCommand}
+	want = []string{sshconfig.SSHBinary(), "-tt", "-l", "ops", "-p", "2222", "-i", remote.IdentityFile, "--", "::1", remote.StartupCommand}
 	if got := remote.SSHCommand(); !slices.Equal(got, want) {
 		t.Fatalf("SSH argv with an identity = %q, want %q", got, want)
 	}
@@ -461,7 +513,7 @@ func TestLocalStartupCommand(t *testing.T) {
 	t.Setenv("LOCALTERM_STARTUP_EXPECTED_DIR", dir)
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9999")
 	app := &localTerm{}
-	term, err := app.newTerminalFor(store.Entry{
+	term, _, err := app.newTerminalFor(store.Entry{
 		Kind: store.Local, Name: "Startup test", Path: dir,
 		ProxyURL: "socks5h://127.0.0.1:7890", NoProxy: "localhost,.example.test",
 		StartupCommand: `set -e
@@ -471,7 +523,7 @@ test "$http_proxy" = "$HTTP_PROXY"
 test "$no_proxy" = "localhost,.example.test"
 printf 'startup-ok\n'
 exit 7`,
-	}, nil, nil, terminal.Font{}, nil)
+	}, nil, nil, terminalLaunch{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,8 +552,12 @@ func TestLocalTerminalTabs(t *testing.T) {
 	t.Cleanup(app.closeSessions)
 	view := ui.NewTester(app.view, 1080, 650)
 
-	click(t, view, "工作目录")
-	click(t, view, "工作目录")
+	entry, ok := view.Find("工作目录")
+	if !ok {
+		t.Fatal("missing sidebar entry")
+	}
+	view.ClickAt(entry.X+entry.W/2, entry.Y+entry.H/2)
+	view.ClickAt(entry.X+entry.W/2, entry.Y+entry.H/2)
 	if len(app.workspace.tabs) != 1 {
 		t.Fatalf("double click opened %d tabs, want 1", len(app.workspace.tabs))
 	}
@@ -526,13 +582,14 @@ func TestLocalTerminalTabs(t *testing.T) {
 	if !view.HasText("退出码 7") || len(app.workspace.tabs) != 1 {
 		t.Fatal("exited shell output should stay in its tab")
 	}
-	time.Sleep(600 * time.Millisecond)
-	click(t, view, "工作目录")
-	click(t, view, "工作目录")
+	view.Advance(600 * time.Millisecond)
+	view.ClickAt(entry.X+entry.W/2, entry.Y+entry.H/2)
+	view.ClickAt(entry.X+entry.W/2, entry.Y+entry.H/2)
 	if len(app.workspace.tabs) != 2 || app.workspace.active == first {
 		t.Fatal("double clicking the same entry should open a new, independent shell")
 	}
 	second := app.workspace.active
+	secondTerm := second.term
 	closeFirst, ok := view.Find("关闭 工作目录")
 	if !ok {
 		t.Fatal("first tab close button was not rendered")
@@ -550,7 +607,7 @@ func TestLocalTerminalTabs(t *testing.T) {
 		t.Fatal("closing the last tab did not restore the empty state")
 	}
 	select {
-	case <-second.term.Done():
+	case <-secondTerm.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("closing the tab did not end the session")
 	}
@@ -985,7 +1042,7 @@ func TestQuickCommandsUI(t *testing.T) {
 
 	// Edit quick command via submenu
 	rightClick()
-	choose("快捷命令", "编辑快捷命令", "看目录")
+	choose("快捷命令", "管理快捷命令", "看目录", "编辑…")
 	if form := app.modals.quickCommandForm; form == nil || !form.open || form.editIndex != 0 {
 		t.Fatalf("edit quick command did not open with editIndex=0: %+v", form)
 	}
@@ -1010,21 +1067,22 @@ func TestQuickCommandsUI(t *testing.T) {
 
 	// Delete quick command via submenu
 	rightClick()
-	choose("快捷命令", "删除快捷命令", "目录与文件")
+	choose("快捷命令", "管理快捷命令", "目录与文件", "删除")
 	if len(app.settings.prefs.QuickCommands) != 1 || app.settings.prefs.QuickCommands[0].Name != "查看 Git 状态" {
 		t.Fatalf("delete quick command submenu failed: %+v", app.settings.prefs.QuickCommands)
 	}
 
-	// Delete quick command via edit modal Delete button
+	// Delete the remaining command in the settings manager.
 	rightClick()
-	choose("快捷命令", "编辑快捷命令", "查看 Git 状态")
+	choose("快捷命令", "管理快捷命令", "在设置中集中管理…")
 	click(t, view, "删除")
+	click(t, view, "保存")
 	if len(app.settings.prefs.QuickCommands) != 0 || (app.modals.quickCommandForm != nil && app.modals.quickCommandForm.open) {
-		t.Fatalf("delete button in quick command edit modal failed: %+v", app.settings.prefs.QuickCommands)
+		t.Fatalf("delete button in quick command settings failed: %+v", app.settings.prefs.QuickCommands)
 	}
 
 	rightClick()
-	wantMenu := []string{"复制", "粘贴", "全选", "-", "快捷命令", "复制终端输出", "-", "设置页签标题…", "关闭当前页签", "-", "清屏", "清除滚动历史"}
+	wantMenu := []string{"复制", "粘贴", "全选", "-", "查找…", "快捷命令", "复制终端输出", "-", "向右分屏", "向下分屏", "复制页签", "-", "设置页签标题…", "关闭当前页签", "-", "清屏", "清除滚动历史"}
 	if got := view.Menu(); !slices.Equal(got, wantMenu) {
 		t.Fatalf("Chinese terminal menu = %q, want %q", got, wantMenu)
 	}
@@ -1052,7 +1110,7 @@ func TestQuickCommandsUI(t *testing.T) {
 	app.settings.prefs.Language = "en"
 	view.Frame()
 	rightClick()
-	wantMenu = []string{"Copy", "Paste", "Select All", "-", "Quick Commands", "Copy Terminal Output", "-", "Set Tab Title…", "Close Current Tab", "-", "Clear Screen", "Clear Scrollback"}
+	wantMenu = []string{"Copy", "Paste", "Select All", "-", "Find…", "Quick Commands", "Copy Terminal Output", "-", "Split Right", "Split Down", "Duplicate Tab", "-", "Set Tab Title…", "Close Current Tab", "-", "Clear Screen", "Clear Scrollback"}
 	if got := view.Menu(); !slices.Equal(got, wantMenu) {
 		t.Fatalf("English terminal menu = %q, want %q", got, wantMenu)
 	}
@@ -1100,7 +1158,7 @@ func TestShortcutsBlockedByModals(t *testing.T) {
 	t.Run("activeFilesForm", func(t *testing.T) {
 		localDir := t.TempDir()
 		f := &fileSession{
-			local: filePane{dir: localDir, input: localDir},
+			local: filePane{Pane: sftpfs.Pane{Dir: localDir, Input: localDir}},
 		}
 		tab := &session{name: "SFTP · Test", kind: store.Host, files: f}
 		app := &localTerm{
@@ -1322,9 +1380,10 @@ func TestTabContextMenu(t *testing.T) {
 		tree: newTestTreeState(t, "", store.Entry{ID: "project", Name: "Project", Kind: store.Local}),
 		workspace: workspaceState{
 			tabs: []*session{left, anchor, hidden, right, pinned}, active: left,
-			projectView: true, projectID: "project", sidebarHidden: true,
+			projectID: "project", sidebarHidden: true,
 		},
 	}
+	app.settings.prefs.ViewMode = viewModeProjects
 	view := ui.NewTester(app.view, 800, 530)
 	choose := func(tab string, action ...string) {
 		t.Helper()
@@ -1426,16 +1485,16 @@ printf '%s|%s\n' "$1" "$2"
 	t.Setenv("HOSTERN_TEST_AGENT_DIRECTORY", dir)
 	app := &localTerm{
 		tree:      newTestTreeState(t, "", store.Entry{ID: "work", Name: "Work", Kind: store.Local, Path: dir}),
-		workspace: workspaceState{projectView: true, projectID: "work"},
-		settings:  settingsState{path: filepath.Join(t.TempDir(), "settings.json")},
+		workspace: workspaceState{projectID: "work"},
+		settings:  settingsState{prefs: store.Preferences{ViewMode: viewModeProjects}, path: filepath.Join(t.TempDir(), "settings.json")},
 	}
 	t.Cleanup(app.closeSessions)
-	view := ui.NewTester(app.view, 720, 530)
+	view := ui.NewTester(app.view, 960, 1000)
 	click(t, view, "新建终端")
 	if err := view.ChooseMenuItem("Claude Code"); err == nil {
 		t.Fatal("Claude Code should be disabled when its executable is missing")
 	}
-	if err := view.ChooseMenuItem("配置 Agent 启动参数…"); err != nil {
+	if err := view.ChooseMenuItem("配置 Agent 启动器…"); err != nil {
 		t.Fatal(err)
 	}
 	if !app.settings.open || app.settings.tab != settingsAgentsTab {
@@ -1792,8 +1851,8 @@ func TestProjectRailScrollKeepsSettingsVisible(t *testing.T) {
 		list = append(list, store.Entry{ID: name, Kind: store.Local, Name: name})
 	}
 	app := &localTerm{
-		tree:      newTestTreeState(t, "", list...),
-		workspace: workspaceState{projectView: true},
+		tree:     newTestTreeState(t, "", list...),
+		settings: settingsState{prefs: store.Preferences{ViewMode: viewModeProjects}},
 	}
 	view := ui.NewTester(app.view, 800, 530)
 	settings, ok := view.Find("设置")
@@ -1834,7 +1893,7 @@ func TestProjectRailScrollKeepsSettingsVisible(t *testing.T) {
 	view.Press(x, y)
 	checkBackBackground("pressed")
 	view.Release(x, y)
-	if app.settings.open || !app.workspace.projectView {
+	if app.settings.open || app.settings.prefs.ViewMode != viewModeProjects {
 		t.Fatal("back did not return to the project view")
 	}
 	click(t, view, "设置")
@@ -1845,7 +1904,7 @@ func TestProjectRailScrollKeepsSettingsVisible(t *testing.T) {
 		t.Fatal("back should remain reachable by keyboard")
 	}
 	view.Key(0, ui.KeyEnter)
-	if app.settings.open || !app.workspace.projectView {
+	if app.settings.open || app.settings.prefs.ViewMode != viewModeProjects {
 		t.Fatal("keyboard activation did not return to the project view")
 	}
 }
@@ -1875,11 +1934,11 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatal("Appearance settings should show the Layout section")
 	}
 	click(t, view, "极简模式")
-	if app.workspace.minimalView {
+	if app.settings.prefs.ViewMode == viewModeMinimal {
 		t.Fatal("choosing a layout should wait for Settings to be saved")
 	}
 	click(t, view, "保存")
-	if !app.workspace.minimalView || app.workspace.projectView {
+	if app.settings.prefs.ViewMode != viewModeMinimal || app.settings.prefs.ViewMode == viewModeProjects {
 		t.Fatal("saving the minimal layout did not enter minimal view")
 	}
 	if _, found := view.Find("搜索连接"); found {
@@ -1917,7 +1976,7 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatal("choosing settings from the minimal mode menu did not open settings")
 	}
 	click(t, view, "返回")
-	if app.settings.open || !app.workspace.minimalView {
+	if app.settings.open || app.settings.prefs.ViewMode != viewModeMinimal {
 		t.Fatal("closing settings should return to minimal mode")
 	}
 
@@ -1928,8 +1987,8 @@ func TestMinimalModeUI(t *testing.T) {
 		settings:  settingsState{prefs: saved},
 	}
 	restored.restoreViewMode()
-	if !restored.workspace.minimalView || restored.workspace.projectView {
-		t.Fatalf("restoreViewMode did not restore minimal mode: minimal=%v project=%v", restored.workspace.minimalView, restored.workspace.projectView)
+	if restored.settings.prefs.ViewMode != viewModeMinimal || restored.settings.prefs.ViewMode == viewModeProjects {
+		t.Fatalf("restoreViewMode did not restore minimal mode: minimal=%v project=%v", restored.settings.prefs.ViewMode == viewModeMinimal, restored.settings.prefs.ViewMode == viewModeProjects)
 	}
 
 	// Switching back to project view and then to the sidebar should persist each mode.
@@ -1938,14 +1997,14 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatal("cycling from minimal mode should show the sidebar view")
 	}
 	view.Key(ui.Super|ui.Shift, ui.KeyL)
-	if !app.workspace.projectView || app.workspace.minimalView {
+	if app.settings.prefs.ViewMode != viewModeProjects || app.settings.prefs.ViewMode == viewModeMinimal {
 		t.Fatal("cycling from the sidebar should enter project view")
 	}
 	if saved, err = store.LoadPreferences(settingsPath, defaultInterfaceSizeString()); err != nil || saved.ViewMode != viewModeProjects {
 		t.Fatalf("project view mode was not persisted: %+v, err=%v", saved, err)
 	}
 	click(t, view, "显示侧栏")
-	if app.workspace.projectView || app.workspace.minimalView || app.workspace.sidebarHidden {
+	if app.settings.prefs.ViewMode == viewModeProjects || app.settings.prefs.ViewMode == viewModeMinimal || app.workspace.sidebarHidden {
 		t.Fatal("clicking show sidebar should return to the connection tree")
 	}
 	if saved, err = store.LoadPreferences(settingsPath, defaultInterfaceSizeString()); err != nil || saved.ViewMode != viewModeSidebar {

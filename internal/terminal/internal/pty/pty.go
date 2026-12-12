@@ -4,7 +4,6 @@ package pty
 
 import (
 	"errors"
-	"sync"
 )
 
 // Options describe a process to start in a pseudo-terminal.
@@ -28,10 +27,10 @@ var ErrClosed = errors.New("pty: closed")
 // Write types into it.
 type PTY struct {
 	sys
-	waitOnce sync.Once
-	code     int
-	waitErr  error
-	exited   chan struct{}
+
+	code    int
+	waitErr error
+	exited  chan struct{}
 }
 
 // Start starts a process in a pseudo-terminal.
