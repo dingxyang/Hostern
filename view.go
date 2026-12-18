@@ -240,14 +240,20 @@ func (a *localTerm) connections(c *ui.Context) {
 	})
 }
 
+const (
+	connectionSectionFontSize = 12.5
+	connectionItemIndent      = 18
+)
+
 func connectionSectionTitle(c *ui.Context, title string) {
-	ui.Text(c, title).FontSize(interfaceTextSize(c, 11)).
+	ui.Text(c, title).FontSize(interfaceTextSize(c, connectionSectionFontSize)).
 		TextColor(c.Theme().TextMuted).Margin(6, 6, 2)
 }
 
 func connectionSectionToggle(c *ui.Context, title string, collapsed *bool) bool {
 	theme := c.Theme()
-	button := ui.ButtonBase(c).FillWidth().Height(22).Shrink(0).Margin(4, 0, 0).
+	fontSize := interfaceTextSize(c, connectionSectionFontSize)
+	button := ui.ButtonBase(c).FillWidth().Height(max(24, fontSize+8)).Shrink(0).Margin(4, 0, 0).
 		PaddingX(6).Gap(4).Justify(ui.Start).AlignItems(ui.Center).
 		Radius(5).Background(ui.Transparent).Role(ui.RoleDisclosure).Label(title)
 	if button.Clicked() {
@@ -259,7 +265,7 @@ func connectionSectionToggle(c *ui.Context, title string, collapsed *bool) bool 
 	}
 	button.Children(func() {
 		connectionChevron(c, !*collapsed)
-		ui.Text(c, title).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+		ui.Text(c, title).FontSize(fontSize).TextColor(theme.TextMuted)
 	})
 	return !*collapsed
 }
@@ -283,13 +289,16 @@ func (a *localTerm) recentConnectionRows(c *ui.Context) {
 	if len(entries) == 0 {
 		return
 	}
-	connectionSectionTitle(c, a.tr("最近", "Recent"))
+	title := a.tr("最近", "Recent")
+	if !connectionSectionToggle(c.Key(title), title, &a.tree.recentCollapsed) {
+		return
+	}
 	theme := c.Theme()
 	nameSize := interfaceTextSize(c, 12)
 	for _, entry := range entries {
 		key := c.Key(entry.ID)
 		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
-			Padding(0, 8, 0, 6).Justify(ui.Start).AlignItems(ui.Center).
+			Padding(0, 8, 0, connectionItemIndent).Justify(ui.Start).AlignItems(ui.Center).
 			Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name)
 		if btn.Shortcut(0, ui.KeyEnter) {
 			a.launch(entry)
@@ -444,7 +453,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 		key := c.Key(e.ID)
 		item := parts.Item(open)
 		row := item.Row.Height(theme.Space(7)).Gap(theme.Space(0.5)).AlignItems(ui.Center).
-			Padding(0, theme.Space(2)).PaddingStart(6 + theme.Space(4*float32(item.Depth())))
+			Padding(0, theme.Space(2)).PaddingStart(connectionItemIndent + theme.Space(4*float32(item.Depth())))
 		if open == nil {
 			target := e.Path
 			if e.Kind == store.Host {
@@ -566,21 +575,18 @@ func connectionIcon(c *ui.Context, kind store.EntryKind, color ui.Color) {
 		x, y := r.X, r.Y
 		const stroke = 1.25
 		switch kind {
-		case store.Category:
+		case store.Category, store.Local:
 			var folder ui.Path
 			folder.MoveTo(x+1.5, y+13).LineTo(x+1.5, y+3).LineTo(x+6, y+3).
 				LineTo(x+8, y+5).LineTo(x+14.5, y+5).LineTo(x+14.5, y+13).Close()
 			p.StrokePath(&folder, stroke, color)
 		case store.Host:
-			p.Stroke(ui.Rect{X: x + 1.5, Y: y + 2.5, W: 13, H: 11}, color, 2, stroke)
-			var prompt ui.Path
-			prompt.MoveTo(x+4.5, y+5.5).LineTo(x+7, y+8).LineTo(x+4.5, y+10.5)
-			p.StrokePath(&prompt, stroke, color)
-			p.Line(x+8.5, y+10.5, x+11.5, y+10.5, stroke, color)
-		case store.Local:
-			p.Stroke(ui.Rect{X: x + 1.5, Y: y + 2.5, W: 13, H: 9}, color, 2, stroke)
-			p.Line(x+8, y+11.5, x+8, y+14, stroke, color)
-			p.Line(x+5, y+14, x+11, y+14, stroke, color)
+			p.Stroke(ui.Rect{X: x + 2, Y: y + 2, W: 12, H: 5}, color, 1.5, stroke)
+			p.Stroke(ui.Rect{X: x + 2, Y: y + 9, W: 12, H: 5}, color, 1.5, stroke)
+			p.Fill(ui.Rect{X: x + 4.25, Y: y + 3.75, W: 1.5, H: 1.5}, color, 0.75)
+			p.Fill(ui.Rect{X: x + 4.25, Y: y + 10.75, W: 1.5, H: 1.5}, color, 0.75)
+			p.Line(x+8.5, y+4.5, x+11.5, y+4.5, stroke, color)
+			p.Line(x+8.5, y+11.5, x+11.5, y+11.5, stroke, color)
 		}
 	})
 }

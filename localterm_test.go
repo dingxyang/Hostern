@@ -186,6 +186,19 @@ func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
 	}
 	click(t, view, "远程主机")
 
+	click(t, view, "最近")
+	texts = view.Texts()
+	recentAfter := texts[slices.Index(texts, "最近")+1:]
+	if slices.Contains(recentAfter, "Fixture server") || slices.Contains(recentAfter, "Fixture folder") {
+		t.Fatalf("collapsing Recent should hide its rows, got %q", recentAfter)
+	}
+	view.Key(0, ui.KeySpace)
+	texts = view.Texts()
+	recentAfter = texts[slices.Index(texts, "最近")+1:]
+	if !slices.Contains(recentAfter, "Fixture server") || !slices.Contains(recentAfter, "Fixture folder") {
+		t.Fatalf("Space on the Recent heading should reopen its rows, got %q", recentAfter)
+	}
+
 	click(t, view, "搜索连接")
 	view.Type("Nested server")
 	checkOrder("远程主机", "Fixture group", "Nested server")

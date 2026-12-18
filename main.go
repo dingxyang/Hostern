@@ -81,6 +81,7 @@ type treeState struct {
 	selected             string
 	expanded             map[string]*bool
 	collapsedSections    [2]bool
+	recentCollapsed      bool
 	doublePress          string
 	projectIcons         map[string]*ui.Bitmap
 	projectIconDataCache map[string]string
