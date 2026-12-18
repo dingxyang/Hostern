@@ -349,7 +349,7 @@ func splitConnectionTrees(entries []store.Entry) [3]map[string][]store.Entry {
 		for _, entry := range children[parent] {
 			switch entry.Kind {
 			case store.Local:
-				kinds[entry.ID] = 1 << localSection
+				kinds[entry.ID] = 1<<localSection | collectKinds(entry.ID)
 			case store.Host:
 				kinds[entry.ID] = 1 << remoteSection
 			case store.Category:
@@ -381,7 +381,7 @@ func splitConnectionTrees(entries []store.Entry) [3]map[string][]store.Entry {
 					}
 				}
 			}
-			if entry.Kind == store.Category {
+			if entry.Kind != store.Host {
 				project(entry.ID, first)
 			}
 		}
@@ -444,7 +444,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 	theme := c.Theme()
 	for _, e := range children[parent] {
 		var open *bool
-		if e.Kind == store.Category {
+		if e.Kind == store.Category || len(children[e.ID]) > 0 {
 			open = a.expansion(e.ID)
 			if strings.TrimSpace(a.tree.search) != "" {
 				open = new(true)
@@ -454,7 +454,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 		item := parts.Item(open)
 		row := item.Row.Height(theme.Space(7)).Gap(theme.Space(0.5)).AlignItems(ui.Center).
 			Padding(0, theme.Space(2)).PaddingStart(connectionItemIndent + theme.Space(4*float32(item.Depth())))
-		if open == nil {
+		if e.Kind != store.Category {
 			target := e.Path
 			if e.Kind == store.Host {
 				target = e.Host
@@ -472,7 +472,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 		if a.tree.doublePress == e.ID && (clicked || !row.Pressed()) {
 			a.tree.doublePress = ""
 			if clicked {
-				if open != nil {
+				if e.Kind == store.Category {
 					*open = !*open
 				} else {
 					a.launch(e)
@@ -510,7 +510,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 				height := row.Bounds().H
 				position := store.MoveBefore
 				switch {
-				case e.Kind == store.Category && y >= height/4 && y < 3*height/4:
+				case e.CanContain(a.tree.byID(string(source)).Kind) && y >= height/4 && y < 3*height/4:
 					position = store.MoveInside
 				case y >= height/2:
 					position = store.MoveAfter
@@ -543,6 +543,10 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 					a.launchSFTP(e)
 				}
 				m.Separator()
+			}
+			if e.Kind == store.Local && m.Item(a.tr("添加子目录…", "Add subdirectory…")).Disabled(a.tree.savingEntries).Chosen() {
+				a.newEntry(store.Local, e, true)
+				a.modals.editor.entry.Parent = e.ID
 			}
 			a.newEntryMenu(m, e, false)
 			m.Separator()
@@ -1064,6 +1068,9 @@ func (a *localTerm) confirmDelete(c *ui.Context) {
 	title := a.tr("删除条目", "Delete connection")
 	message := a.tr("删除「%s」？", "Delete “%s”?")
 	errorPrefix := a.tr("无法删除条目：", "Could not delete connection: ")
+	if entry.Kind == store.Local && a.tree.ensure().HasChildren(entry.ID) {
+		message = a.tr("从侧栏移除「%s」及其所有子目录？磁盘文件不会删除。", "Remove “%s” and all its subdirectories from the sidebar? Files on disk will be kept.")
+	}
 	if entry.Kind == store.Category {
 		title = a.tr("删除分组", "Delete group")
 		errorPrefix = a.tr("无法删除分组：", "Could not delete group: ")

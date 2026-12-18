@@ -2073,3 +2073,44 @@ func TestConnectionEditorSections(t *testing.T) {
 		t.Fatal("invalid local proxy should return to its page and show an error")
 	}
 }
+
+func TestLocalDirectoryDrag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connections.json")
+	app := &localTerm{tree: newTestTreeState(t, path,
+		store.Entry{ID: "a", Kind: store.Local, Name: "Parent folder"},
+		store.Entry{ID: "b", Kind: store.Local, Name: "Child folder"},
+		store.Entry{ID: "h", Kind: store.Host, Name: "Remote fixture"}),
+		workspace: workspaceState{sidebar: 270}}
+	view := ui.NewTester(app.view, 720, 530)
+	parent, ok := view.Find("Parent folder")
+	child, found := view.Find("Child folder")
+	if !ok || !found {
+		t.Fatal("missing directories")
+	}
+	view.Press(child.X+8, child.Y+child.H/2)
+	view.Move(parent.X+8, parent.Y+parent.H/2)
+	view.Release(parent.X+8, parent.Y+parent.H/2)
+	if app.tree.byID("b").Parent != "a" {
+		t.Fatal("missing parent")
+	}
+	*app.expansion("a") = false
+	collapsed := ui.NewTester(app.view, 720, 530)
+	if _, visible := collapsed.Find("Child folder"); visible {
+		t.Fatal("child visible under collapsed directory")
+	}
+	if err := app.flushPersistence(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.LoadTree(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := saved.ByID("b"); e.Parent != "a" {
+		t.Fatal("missing saved parent")
+	}
+	for _, drop := range []store.Drop{{Source: "a", Target: "b", Position: store.MoveInside}, {Source: "h", Target: "b", Position: store.MoveBefore}} {
+		if _, _, ok := saved.Destination(drop); ok {
+			t.Fatal("invalid move accepted")
+		}
+	}
+}

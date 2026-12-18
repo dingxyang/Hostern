@@ -285,12 +285,13 @@ func NewTree(entries []Entry) (*Tree, error) {
 		indexByID[e.ID] = i
 	}
 	for _, e := range cloned {
+		child := e.Kind
 		for parent, depth := e.Parent, 0; parent != ""; depth++ {
 			group := byID[parent]
-			if group.Kind != Category || depth >= len(cloned) {
+			if !group.CanContain(child) || depth >= len(cloned) {
 				return nil, &ValidationError{Code: ErrTreeInvalidGroup}
 			}
-			parent = group.Parent
+			parent, child = group.Parent, group.Kind
 		}
 	}
 	return &Tree{
@@ -425,6 +426,10 @@ func (t *Tree) Remove(id string) []string {
 	return removedList
 }
 
+func (e Entry) CanContain(kind EntryKind) bool {
+	return e.Kind == Category || (e.Kind == Local && kind == Local)
+}
+
 // Destination gives the insertion index before removing the source.
 func (t *Tree) Destination(drop Drop) (index int, parent string, ok bool) {
 	if t == nil || drop.Source == "" || drop.Source == drop.Target || t.Index(drop.Source) < 0 {
@@ -443,11 +448,11 @@ func (t *Tree) Destination(drop Drop) (index int, parent string, ok bool) {
 		case MoveAfter:
 			index, parent = target+1, e.Parent
 		case MoveInside:
-			if e.Kind != Category {
-				return 0, "", false
-			}
 			parent = e.ID
 		}
+	}
+	if parent != "" && !t.byID[parent].CanContain(t.byID[drop.Source].Kind) {
+		return 0, "", false
 	}
 	for ancestor := parent; ancestor != ""; {
 		if ancestor == drop.Source {

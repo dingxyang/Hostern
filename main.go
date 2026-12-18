@@ -558,6 +558,9 @@ func (a *localTerm) addEntry() {
 
 func (a *localTerm) newEntry(kind store.EntryKind, target store.Entry, fixedKind bool) {
 	parent := target.Parent
+	for parent != "" && a.tree.byID(parent).Kind == store.Local && (!fixedKind || kind != store.Local) {
+		parent = a.tree.byID(parent).Parent
+	}
 	if target.Kind == store.Category {
 		parent = target.ID
 	}
