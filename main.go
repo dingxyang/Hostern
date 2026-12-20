@@ -239,6 +239,7 @@ type localTerm struct {
 	appMenu       *mygo.Menu
 	win           *mygo.Window
 	update        func(func())
+	openLocalPath func(target string, line, col int) error
 }
 
 func main() {
@@ -492,7 +493,7 @@ func (a *localTerm) editEntry(id string) {
 				open:           true,
 			}
 			if e.Kind == store.Host {
-				a.ensureSSHIdentities()
+				a.refreshSSHIdentities()
 			}
 		}
 	}
@@ -566,7 +567,7 @@ func (a *localTerm) newEntry(kind store.EntryKind, target store.Entry, fixedKind
 	}
 	a.modals.editor = &editor{entry: store.Entry{Kind: kind, Parent: parent}, add: true, open: true, fixedKind: fixedKind}
 	if kind == store.Host {
-		a.ensureSSHIdentities()
+		a.refreshSSHIdentities()
 	}
 }
 
@@ -1148,6 +1149,21 @@ func (a *localTerm) ensureSSHIdentities() {
 	if a.probes.sshIdentitiesLoading && a.probes.sshIdentitiesHome == home {
 		return
 	}
+	a.loadSSHIdentitiesAsync(home)
+}
+
+func (a *localTerm) refreshSSHIdentities() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	if a.probes.sshIdentitiesLoading && a.probes.sshIdentitiesHome == home {
+		return
+	}
+	a.loadSSHIdentitiesAsync(home)
+}
+
+func (a *localTerm) loadSSHIdentitiesAsync(home string) {
 	a.probes.sshIdentitiesLoading = true
 	a.probes.sshIdentitiesHome = home
 	a.runTask(func() func() {
@@ -1157,6 +1173,54 @@ func (a *localTerm) ensureSSHIdentities() {
 			a.probes.sshIdentitiesLoaded = true
 			a.probes.sshIdentitiesHome = home
 			a.probes.sshIdentities = names
+		}
+	})
+}
+
+func (a *localTerm) refreshSSHIdentitiesSync() []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return a.probes.sshIdentities
+	}
+	names := sysenv.SSHIdentityNamesForHome(home)
+	a.probes.sshIdentitiesLoading = false
+	a.probes.sshIdentitiesLoaded = true
+	a.probes.sshIdentitiesHome = home
+	a.probes.sshIdentities = names
+	return names
+}
+
+func (a *localTerm) openSSHDir(form *editor) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		if form != nil {
+			form.error = a.tr("无法定位用户目录：", "Could not locate the home directory: ") + a.formatError(err)
+		}
+		return
+	}
+	dir := filepath.Join(home, ".ssh")
+	openFn := a.openLocalPath
+	if openFn == nil {
+		openFn = sysenv.OpenLocalPath
+	}
+	a.runTask(func() func() {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return func() {
+				if form != nil {
+					form.error = a.tr("无法创建密钥目录：", "Could not create the SSH key directory: ") + a.formatError(err)
+				}
+			}
+		}
+		err := openFn(dir, 0, 0)
+		return func() {
+			if form == nil {
+				return
+			}
+			if err != nil {
+				form.error = a.tr("无法打开密钥目录：", "Could not open the SSH key directory: ") + a.formatError(err)
+				return
+			}
+			form.error = ""
 		}
 	})
 }

@@ -783,15 +783,23 @@ func (a *localTerm) entrySubtitle(kind store.EntryKind) string {
 	}
 }
 
+func entryModalSize(kind store.EntryKind, windowWidth, windowHeight, margin float32) (width, bodyHeight float32) {
+	if kind == store.Category {
+		width = 480
+	} else {
+		width = max(720, min(920, windowWidth*0.68))
+	}
+	width = max(0, min(width, windowWidth-margin))
+	bodyHeight = max(380, min(620, windowHeight*0.56))
+	bodyHeight = min(bodyHeight, max(240, windowHeight-260))
+	return width, bodyHeight
+}
+
 func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 	open := form.open
 	theme := c.Theme()
-	modalWidth := float32(640)
-	if form.entry.Kind == store.Category {
-		modalWidth = 400
-	}
-	windowWidth, _ := c.Size()
-	modalWidth = max(0, min(modalWidth, windowWidth-theme.Space(20)))
+	windowWidth, windowHeight := c.Size()
+	modalWidth, bodyHeight := entryModalSize(form.entry.Kind, windowWidth, windowHeight, theme.Space(20))
 	ui.Modal(c, &open, func() {
 		ui.Column(c).Width(modalWidth).MinHeight(0).Shrink(1).Disabled(a.tree.savingEntries).Children(func() {
 			title := a.tr("新建条目", "New connection")
@@ -814,7 +822,7 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 								settingsSegmentButton(c.Key(kind), a.kindLabel(kind), form.entry.Kind == kind, func() {
 									form.entry.Kind, form.error, form.focusName, form.page = kind, "", true, connectionGeneral
 									if kind == store.Host {
-										a.ensureSSHIdentities()
+										a.refreshSSHIdentities()
 									}
 								})
 							}
@@ -835,7 +843,7 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 			})
 			ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
 
-			a.connectionEditorBody(c, form)
+			a.connectionEditorBody(c, form, bodyHeight)
 
 			if form.error != "" {
 				ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
@@ -871,7 +879,7 @@ const (
 	connectionProxy
 )
 
-func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor) {
+func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor, bodyHeight float32) {
 	if form.entry.Kind == store.Category {
 		ui.Scroll(c).MinHeight(0).Shrink(1).Children(func() {
 			ui.Column(c).FillWidth().Padding(10, 0).Children(func() { a.connectionGeneralFields(c, form) })
@@ -895,8 +903,8 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor) {
 		pages = append(pages, page{connectionTunnels, a.tr("隧道配置", "Tunnels")})
 	}
 	pages = append(pages, page{connectionProxy, a.tr("网络代理", "Network proxy")})
-	ui.Row(c).FillWidth().Height(350).MinHeight(0).Shrink(1).AlignItems(ui.Stretch).Children(func() {
-		ui.Scroll(c).Width(148).Shrink(0).Children(func() {
+	ui.Row(c).FillWidth().Height(bodyHeight).MinHeight(0).Shrink(1).AlignItems(ui.Stretch).Children(func() {
+		ui.Scroll(c).Width(160).Shrink(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(8, 0).Gap(2).Children(func() {
 				for _, page := range pages {
 					selected := form.page == page.id
@@ -934,7 +942,7 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor) {
 						}
 						label := a.tr("启动命令（可选）", "Startup command (optional)")
 						ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
-						ui.TextArea(c, &form.entry.StartupCommand).Label(label).Placeholder(hint).Height(170).FillWidth()
+						ui.TextArea(c, &form.entry.StartupCommand).Label(label).Placeholder(hint).Height(220).FillWidth()
 					})
 				case connectionAppearance:
 					a.connectionAppearanceFields(c, form)
@@ -943,7 +951,7 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor) {
 						label := a.tr("端口转发（每行一条）", "Port forwards (one per line)")
 						ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
 						ui.TextArea(c, &form.entry.PortForwards).Label(label).
-							Placeholder("-L 8080:127.0.0.1:80\n-D 1080").Height(100).FillWidth()
+							Placeholder("-L 8080:127.0.0.1:80\n-D 1080").Height(160).FillWidth()
 					})
 				case connectionProxy:
 					a.connectionProxyFields(c, form)
@@ -1001,7 +1009,7 @@ func (a *localTerm) connectionGeneralFields(c *ui.Context, form *editor) {
 							form.entry.IdentityFile = ""
 							return
 						}
-						names := a.probes.sshIdentities
+						names := a.refreshSSHIdentitiesSync()
 						if len(names) == 0 {
 							m.Item(a.tr("未找到 SSH 私钥", "No SSH private keys found")).Disabled(true)
 						}
@@ -1011,7 +1019,12 @@ func (a *localTerm) connectionGeneralFields(c *ui.Context, form *editor) {
 								form.entry.IdentityFile = path
 							}
 						}
+						m.Separator()
+						if m.Item(a.tr("打开密钥目录", "Open ~/.ssh")).Chosen() {
+							a.openSSHDir(form)
+						}
 					})
+					ui.Button(c, a.tr("打开密钥目录", "Open ~/.ssh")).OnClick(func() { a.openSSHDir(form) })
 				})
 				ui.Text(c, a.tr("留空时使用 ~/.ssh/config 或 SSH Agent；密码认证在连接后输入。", "Leave blank for ~/.ssh/config or SSH Agent; password prompts appear in the terminal.")).
 					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)

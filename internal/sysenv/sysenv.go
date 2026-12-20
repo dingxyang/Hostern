@@ -251,7 +251,7 @@ func SSHIdentityNamesForHome(home string) []string {
 		n, _ := io.ReadFull(f, header[:])
 		f.Close()
 		line, _, _ := strings.Cut(string(header[:n]), "\n")
-		switch strings.TrimSuffix(line, "\r") {
+		switch strings.TrimSpace(strings.TrimPrefix(line, "\ufeff")) {
 		case "-----BEGIN OPENSSH PRIVATE KEY-----",
 			"-----BEGIN PRIVATE KEY-----",
 			"-----BEGIN ENCRYPTED PRIVATE KEY-----",

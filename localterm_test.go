@@ -2114,3 +2114,67 @@ func TestLocalDirectoryDrag(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHIdentityRefreshAndOpenDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+
+	var openedTarget string
+	path := filepath.Join(t.TempDir(), "connections.json")
+	app := &localTerm{
+		tree:      newTestTreeState(t, path),
+		workspace: workspaceState{sidebar: 270},
+		openLocalPath: func(target string, line, col int) error {
+			openedTarget = target
+			return nil
+		},
+	}
+	view := ui.NewTester(app.view, 1280, 800)
+
+	click(t, view, "＋ 新建")
+	click(t, view, "远程主机")
+
+	// Initially ~/.ssh does not exist, so menu shows no keys.
+	click(t, view, "从 ~/.ssh 选择")
+	if got := view.Menu(); slices.Contains(got, "fresh_key") {
+		t.Fatalf("unexpected key before file creation: %v", got)
+	}
+	// Clicking the button should create ~/.ssh and open it.
+	click(t, view, "打开密钥目录")
+	if openedTarget != sshDir {
+		t.Fatalf("openedTarget = %q, want %q", openedTarget, sshDir)
+	}
+	if info, err := os.Stat(sshDir); err != nil || !info.IsDir() {
+		t.Fatalf("expected ~/.ssh directory to be created, stat err = %v", err)
+	}
+
+	// Add a new private key while the modal is still open.
+	if err := os.WriteFile(filepath.Join(sshDir, "fresh_key"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopening the menu immediately refreshes and lists the new key.
+	click(t, view, "从 ~/.ssh 选择")
+	if err := view.ChooseMenuItem("fresh_key"); err != nil {
+		t.Fatalf("expected fresh_key in refreshed menu (got %v): %v", view.Menu(), err)
+	}
+	if app.modals.editor.entry.IdentityFile != "~/.ssh/fresh_key" {
+		t.Fatalf("IdentityFile = %q, want ~/.ssh/fresh_key", app.modals.editor.entry.IdentityFile)
+	}
+}
+
+func TestEntryModalSize(t *testing.T) {
+	wSmall, hSmall := entryModalSize(store.Host, 1080, 650, 80)
+	wLarge, hLarge := entryModalSize(store.Host, 1920, 1080, 80)
+	if wLarge <= wSmall || hLarge <= hSmall {
+		t.Fatalf("expected large screen modal (%v x %v) > small screen modal (%v x %v)", wLarge, hLarge, wSmall, hSmall)
+	}
+	if wLarge < 800 || hLarge < 550 {
+		t.Fatalf("large screen modal too small: %v x %v", wLarge, hLarge)
+	}
+	wCat, _ := entryModalSize(store.Category, 1920, 1080, 80)
+	if wCat != 480 {
+		t.Fatalf("category modal width = %v, want 480", wCat)
+	}
+}
