@@ -2178,3 +2178,72 @@ func TestEntryModalSize(t *testing.T) {
 		t.Fatalf("category modal width = %v, want 480", wCat)
 	}
 }
+
+func TestOpenLocalDirectoryMenus(t *testing.T) {
+	localDir := t.TempDir()
+	var openedTarget string
+	app := &localTerm{
+		tree: newTestTreeState(t, filepath.Join(t.TempDir(), "connections.json"),
+			store.Entry{ID: "local-1", Name: "WorkDir", Kind: store.Local, Path: localDir},
+			store.Entry{ID: "host-1", Name: "RemoteHost", Kind: store.Host, Host: "example.com"},
+		),
+		workspace: workspaceState{sidebar: 270},
+		openLocalPath: func(target string, line, col int) error {
+			openedTarget = target
+			return nil
+		},
+	}
+
+	// Classic tree view: local entry shows and triggers "打开本地目录".
+	app.settings.prefs.ViewMode = viewModeSidebar
+	view := ui.NewTester(app.view, 1280, 800)
+	if err := view.RightClick("WorkDir"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("打开本地目录"); err != nil {
+		t.Fatalf("expected 打开本地目录 in local tree menu (got %v): %v", view.Menu(), err)
+	}
+	if openedTarget != localDir {
+		t.Fatalf("tree openedTarget = %q, want %q", openedTarget, localDir)
+	}
+
+	// Classic tree view: host entry must not show "打开本地目录".
+	if err := view.RightClick("RemoteHost"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(view.Menu(), "打开本地目录") {
+		t.Fatalf("host tree menu should not contain 打开本地目录: %v", view.Menu())
+	}
+
+	// Projects rail: local project entry shows and triggers "打开本地目录".
+	openedTarget = ""
+	app.settings.prefs.ViewMode = viewModeProjects
+	projView := ui.NewTester(app.view, 1280, 800)
+	if err := projView.RightClick("WorkDir"); err != nil {
+		t.Fatal(err)
+	}
+	if err := projView.ChooseMenuItem("打开本地目录"); err != nil {
+		t.Fatalf("expected 打开本地目录 in project rail menu (got %v): %v", projView.Menu(), err)
+	}
+	if openedTarget != localDir {
+		t.Fatalf("project rail openedTarget = %q, want %q", openedTarget, localDir)
+	}
+
+	// Terminal menu: local session opens resolved directory; host session omits item.
+	localSess := &session{
+		name:        "WorkDir",
+		kind:        store.Local,
+		launchEntry: store.Entry{Kind: store.Local, Path: localDir},
+	}
+	hostSess := &session{
+		name:        "RemoteHost",
+		kind:        store.Host,
+		launchEntry: store.Entry{Kind: store.Host, Host: "example.com"},
+	}
+	if got := app.localTerminalDir(localSess); got != localDir {
+		t.Fatalf("localTerminalDir(local) = %q, want %q", got, localDir)
+	}
+	if got := app.localTerminalDir(hostSess); got != "" {
+		t.Fatalf("localTerminalDir(host) = %q, want empty", got)
+	}
+}

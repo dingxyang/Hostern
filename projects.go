@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,6 +225,9 @@ func (a *localTerm) projectTab(c *ui.Context, e store.Entry) {
 	})
 	if e.ID != "" {
 		tile.ContextMenu(func(m *ui.Menu) {
+			if e.Kind == store.Local && m.Item(a.tr("打开本地目录", "Open local directory")).Disabled(!filepath.IsAbs(e.Path)).Chosen() {
+				a.openDirectory(c, e.Path)
+			}
 			if m.Item(a.tr("编辑配置", "Edit configuration")).Chosen() {
 				a.editEntry(e.ID)
 			}

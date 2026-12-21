@@ -1190,6 +1190,28 @@ func (a *localTerm) refreshSSHIdentitiesSync() []string {
 	return names
 }
 
+func (a *localTerm) openDirectory(c *ui.Context, dir string) {
+	if !filepath.IsAbs(dir) {
+		if c != nil {
+			c.Toast(a.tr("无法获取当前工作目录", "Could not get the current working directory"))
+		}
+		return
+	}
+	openFn := a.openLocalPath
+	if openFn == nil {
+		openFn = sysenv.OpenLocalPath
+	}
+	a.runTask(func() func() {
+		err := openFn(dir, 0, 0)
+		return func() {
+			if err != nil {
+				a.workspace.terminalErrors = append(a.workspace.terminalErrors,
+					a.tr("无法打开本地目录：", "Could not open local directory: ")+a.formatError(err))
+			}
+		}
+	})
+}
+
 func (a *localTerm) openSSHDir(form *editor) {
 	home, err := os.UserHomeDir()
 	if err != nil {

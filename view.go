@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -538,6 +539,9 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 			if e.Kind != store.Category {
 				if m.Item(a.tr("打开终端", "Open terminal")).Chosen() {
 					a.launch(e)
+				}
+				if e.Kind == store.Local && m.Item(a.tr("打开本地目录", "Open local directory")).Disabled(!filepath.IsAbs(e.Path)).Chosen() {
+					a.openDirectory(c, e.Path)
 				}
 				if e.Kind == store.Host && m.Item(a.tr("打开 SFTP", "Open SFTP")).Chosen() {
 					a.launchSFTP(e)

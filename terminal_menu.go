@@ -183,6 +183,27 @@ func (a *localTerm) openTabTitle(s *session) {
 	a.modals.tabTitle = &tabTitleForm{session: s, title: s.name, open: true}
 }
 
+func (a *localTerm) localTerminalDir(s *session) string {
+	if s == nil || s.kind != store.Local {
+		return ""
+	}
+	if term := s.activeTerm(); term != nil {
+		if dir := term.ProcessDir(); filepath.IsAbs(dir) {
+			return dir
+		}
+		if dir := term.Dir(); filepath.IsAbs(dir) {
+			return dir
+		}
+	}
+	if p := s.activePaneNode(); p != nil && p.launchEntry.Kind == store.Local && filepath.IsAbs(p.launchEntry.Path) {
+		return p.launchEntry.Path
+	}
+	if s.launchEntry.Kind == store.Local && filepath.IsAbs(s.launchEntry.Path) {
+		return s.launchEntry.Path
+	}
+	return ""
+}
+
 func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selection string) {
 	term := s.activeTerm()
 	m.Separator()
@@ -209,6 +230,13 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 		}
 		if e.Kind == store.Host {
 			a.launchSFTP(e)
+		}
+	}
+	if s.kind == store.Local {
+		dir := a.localTerminalDir(s)
+		if m.Item(a.tr("打开本地目录", "Open Local Directory")).Disabled(dir == "").Chosen() {
+			a.openDirectory(c, dir)
+			return
 		}
 	}
 	if s.kind == store.Local && term != nil && m.Item(a.tr("将当前路径添加到本地工作目录…", "Add Current Path to Local Directories…")).
