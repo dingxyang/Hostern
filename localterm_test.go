@@ -1053,20 +1053,21 @@ func TestQuickCommandsUI(t *testing.T) {
 	}
 	app.settings.prefs = saved
 
-	// Edit quick command via submenu
+	// Open quick commands settings directly from the flattened menu.
 	rightClick()
-	choose("快捷命令", "管理快捷命令", "看目录", "编辑…")
-	if form := app.modals.quickCommandForm; form == nil || !form.open || form.editIndex != 0 {
-		t.Fatalf("edit quick command did not open with editIndex=0: %+v", form)
+	choose("快捷命令", "管理快捷命令…")
+	if !app.settings.open || app.settings.tab != settingsQuickCommandsTab {
+		t.Fatalf("expected quick command settings to open directly, got open=%v tab=%v", app.settings.open, app.settings.tab)
 	}
-	view.Key(ui.Super, ui.KeyA)
-	view.Type("目录与文件")
+	// Rename first command and assign a group in Settings.
+	app.settings.draft.QuickCommands[0].Name = "目录与文件"
+	app.settings.draft.QuickCommands[0].Group = "常用"
 	click(t, view, "保存")
-	if app.settings.prefs.QuickCommands[0].Name != "目录与文件" || app.settings.prefs.QuickCommands[0].Command != "pwd\nls" {
+	if app.settings.prefs.QuickCommands[0].Name != "目录与文件" || app.settings.prefs.QuickCommands[0].Group != "常用" {
 		t.Fatalf("edited quick command mismatch: %+v", app.settings.prefs.QuickCommands)
 	}
 
-	// Execute quick command
+	// Execute ungrouped quick command directly.
 	rightClick()
 	choose("快捷命令", "查看 Git 状态")
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
@@ -1078,16 +1079,21 @@ func TestQuickCommandsUI(t *testing.T) {
 		t.Fatalf("terminal received %q, error = %v", buf[:n], err)
 	}
 
-	// Delete quick command via submenu
+	// Execute grouped quick command via its group submenu.
 	rightClick()
-	choose("快捷命令", "管理快捷命令", "目录与文件", "删除")
-	if len(app.settings.prefs.QuickCommands) != 1 || app.settings.prefs.QuickCommands[0].Name != "查看 Git 状态" {
-		t.Fatalf("delete quick command submenu failed: %+v", app.settings.prefs.QuickCommands)
+	choose("快捷命令", "常用", "目录与文件")
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	n, err = peer.Read(buf)
+	if err != nil || string(buf[:n]) != "pwd\rls" {
+		t.Fatalf("grouped command received %q, error = %v", buf[:n], err)
 	}
 
-	// Delete the remaining command in the settings manager.
+	// Delete commands in the settings manager.
 	rightClick()
-	choose("快捷命令", "管理快捷命令", "在设置中集中管理…")
+	choose("快捷命令", "管理快捷命令…")
+	click(t, view, "删除")
 	click(t, view, "删除")
 	click(t, view, "保存")
 	if len(app.settings.prefs.QuickCommands) != 0 || (app.modals.quickCommandForm != nil && app.modals.quickCommandForm.open) {

@@ -261,6 +261,7 @@ func (a *localTerm) saveSettings() {
 	var cleanedQC []store.QuickCommand
 	for _, qc := range next.QuickCommands {
 		qc.Name = strings.TrimSpace(qc.Name)
+		qc.Group = store.NormalizeQuickCommandGroup(qc.Group)
 		qc.Command = store.NormalizeQuickCommand(qc.Command)
 		if qc.Name == "" && strings.TrimSpace(qc.Command) == "" {
 			continue
@@ -389,7 +390,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 			"codex claude 启动 参数 预设 launch arguments preset permission-mode 路径 环境变量 gemini path env",
 			a.settingsAgents,
 		},
-		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段和自动执行选项。", "Manage command snippets and automatic execution."), "命令 片段 自动执行 主机 quick command snippet auto execute host", a.settingsQuickCommands},
+		settingsQuickCommandsTab: {a.tr("快捷命令", "Quick Commands"), a.tr("管理命令片段、分组和自动执行选项。", "Manage command snippets, groups, and automatic execution."), "命令 片段 分组 自动执行 主机 quick command snippet group auto execute host", a.settingsQuickCommands},
 		settingsThemeTab: {
 			a.tr("主题", "Theme"),
 			a.tr("选择界面与终端的配色风格，保存前可实时预览。", "Choose a color palette for the interface and terminal with live preview."),

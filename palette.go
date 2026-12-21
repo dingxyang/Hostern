@@ -108,12 +108,15 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 			default:
 			}
 			if running {
-				for _, item := range a.quickCommandsForSession(s) {
-					cmd := item.cmd
+				for i, cmd := range a.quickCommandsForSession(s) {
 					if !store.ValidQuickCommand(cmd.Command) {
 						continue
 					}
-					add(fmt.Sprintf("qc:%d", item.index), a.tr("命令", "Cmd"), cmd.Name, cmd.Command, cmd.Name+" "+cmd.Command, 10, func(_ *ui.Context) {
+					title := cmd.Name
+					if g := store.NormalizeQuickCommandGroup(cmd.Group); g != "" {
+						title = g + " / " + cmd.Name
+					}
+					add(fmt.Sprintf("qc:%d", i), a.tr("命令", "Cmd"), title, cmd.Command, cmd.Group+" "+cmd.Name+" "+cmd.Command, 10, func(_ *ui.Context) {
 						a.runQuickCommand(s, cmd)
 					})
 				}

@@ -15,6 +15,7 @@ import (
 type QuickCommand struct {
 	Name        string `json:"name"`
 	Command     string `json:"command"`
+	Group       string `json:"group,omitempty"`
 	AutoExecute bool   `json:"autoExecute,omitempty"`
 	HostID      string `json:"hostId,omitempty"`
 }

@@ -27,26 +27,47 @@ func (a *localTerm) runQuickCommand(s *session, cmd store.QuickCommand) {
 	a.workspace.focusTab = true
 }
 
-func (a *localTerm) quickCommandsForSession(s *session) []struct {
-	index int
-	cmd   store.QuickCommand
-} {
-	var out []struct {
-		index int
-		cmd   store.QuickCommand
-	}
-	for i, cmd := range a.settings.prefs.QuickCommands {
+func (a *localTerm) quickCommandsForSession(s *session) []store.QuickCommand {
+	var out []store.QuickCommand
+	for _, cmd := range a.settings.prefs.QuickCommands {
 		if cmd.HostID == "" || (s != nil && cmd.HostID == s.entryID) {
-			out = append(out, struct {
-				index int
-				cmd   store.QuickCommand
-			}{index: i, cmd: cmd})
+			out = append(out, cmd)
 		}
 	}
 	return out
 }
 
+func quickCommandGroups(cmds []store.QuickCommand) []string {
+	var groups []string
+	for _, cmd := range cmds {
+		g := store.NormalizeQuickCommandGroup(cmd.Group)
+		if g != "" && !slices.Contains(groups, g) {
+			groups = append(groups, g)
+		}
+	}
+	return groups
+}
+
+func (a *localTerm) quickCommandGroupMenu(m *ui.Menu, cmds []store.QuickCommand, current string, set func(string)) {
+	current = store.NormalizeQuickCommandGroup(current)
+	if m.Item(a.tr("未分组", "Ungrouped")).Checked(current == "").Chosen() {
+		set("")
+		return
+	}
+	groups := quickCommandGroups(cmds)
+	if len(groups) > 0 {
+		m.Separator()
+		for _, g := range groups {
+			group := g
+			if m.Item(group).Checked(current == group).Chosen() {
+				set(group)
+			}
+		}
+	}
+}
+
 func (a *localTerm) quickCommandsMenu(c *ui.Context, m *ui.Menu, s *session, selection string) {
+	_ = c
 	selection = strings.TrimSpace(selection)
 	term := s.activeTerm()
 	ended := term == nil
@@ -60,37 +81,40 @@ func (a *localTerm) quickCommandsMenu(c *ui.Context, m *ui.Menu, s *session, sel
 
 	m.Submenu(a.tr("快捷命令", "Quick Commands"), func(m *ui.Menu) {
 		scoped := a.quickCommandsForSession(s)
-		for _, item := range scoped {
-			cmd := item.cmd
+		var ungrouped []store.QuickCommand
+		var groupOrder []string
+		grouped := make(map[string][]store.QuickCommand)
+		for _, cmd := range scoped {
+			g := store.NormalizeQuickCommandGroup(cmd.Group)
+			if g == "" {
+				ungrouped = append(ungrouped, cmd)
+				continue
+			}
+			if _, ok := grouped[g]; !ok {
+				groupOrder = append(groupOrder, g)
+			}
+			grouped[g] = append(grouped[g], cmd)
+		}
+
+		for _, cmd := range ungrouped {
 			if m.Item(cmd.Name).Disabled(ended || !store.ValidQuickCommand(cmd.Command)).Chosen() {
 				a.runQuickCommand(s, cmd)
 			}
 		}
-		if len(a.settings.prefs.QuickCommands) > 0 {
+		if len(ungrouped) > 0 && len(groupOrder) > 0 {
 			m.Separator()
-			m.Submenu(a.tr("管理快捷命令", "Manage Quick Commands"), func(m *ui.Menu) {
-				for i, cmd := range a.settings.prefs.QuickCommands {
-					idx := i
-					item := cmd
-					m.Submenu(item.Name, func(m *ui.Menu) {
-						if m.Item(a.tr("编辑…", "Edit…")).Chosen() {
-							a.modals.quickCommandForm = &quickCommandForm{
-								QuickCommand: item,
-								editIndex:    idx,
-								open:         true,
-							}
-						}
-						if m.Item(a.tr("删除", "Delete")).Chosen() {
-							a.deleteQuickCommand(c, idx)
-						}
-					})
-				}
-				m.Separator()
-				if m.Item(a.tr("在设置中集中管理…", "Manage in Settings…")).Chosen() {
-					a.openSettings()
-					a.settings.tab = settingsQuickCommandsTab
+		}
+		for _, g := range groupOrder {
+			cmds := grouped[g]
+			m.Submenu(g, func(m *ui.Menu) {
+				for _, cmd := range cmds {
+					if m.Item(cmd.Name).Disabled(ended || !store.ValidQuickCommand(cmd.Command)).Chosen() {
+						a.runQuickCommand(s, cmd)
+					}
 				}
 			})
+		}
+		if len(scoped) > 0 {
 			m.Separator()
 		}
 		if m.Item(a.tr("将选中内容添加为快捷命令…", "Add Selection as Quick Command…")).Disabled(selection == "").Chosen() {
@@ -103,29 +127,17 @@ func (a *localTerm) quickCommandsMenu(c *ui.Context, m *ui.Menu, s *session, sel
 		if m.Item(a.tr("手动添加快捷命令…", "Add Quick Command…")).Chosen() {
 			a.modals.quickCommandForm = &quickCommandForm{editIndex: -1, open: true}
 		}
+		if m.Item(a.tr("管理快捷命令…", "Manage Quick Commands…")).Chosen() {
+			a.openSettings()
+			a.settings.tab = settingsQuickCommandsTab
+		}
 	})
-}
-
-func (a *localTerm) deleteQuickCommand(c *ui.Context, index int) {
-	if index < 0 || index >= len(a.settings.prefs.QuickCommands) {
-		return
-	}
-	if a.settings.path == "" {
-		c.Toast(a.formatError(&store.ValidationError{Code: store.ErrSettingsUnavailable}))
-		return
-	}
-	next := a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
-	next.QuickCommands = slices.Delete(slices.Clone(next.QuickCommands), index, index+1)
-	if err := a.savePreferencesNow(next); err != nil {
-		c.Toast(a.tr("无法删除快捷命令：", "Could not delete quick command: ") + a.formatError(err))
-		return
-	}
-	a.settings.prefs = next
 }
 
 func (a *localTerm) saveQuickCommand(form *quickCommandForm) {
 	cmd := form.QuickCommand
 	cmd.Name = strings.TrimSpace(cmd.Name)
+	cmd.Group = store.NormalizeQuickCommandGroup(cmd.Group)
 	cmd.Command = store.NormalizeQuickCommand(cmd.Command)
 	if !store.ValidSingleLine(cmd.Name) {
 		form.err = a.formatError(&store.ValidationError{Code: store.ErrQuickCommandName})
@@ -199,6 +211,17 @@ func (a *localTerm) quickCommandView(c *ui.Context, form *quickCommandForm) {
 			formInput(c, a.tr("名称", "Name"), &form.Name, a.tr("例如：查看 Git 状态", "Example: Git status")).AutoFocus()
 			ui.Text(c, a.tr("命令", "Command")).FontSize(interfaceTextSize(c, 12)).Bold()
 			ui.TextArea(c, &form.Command).Label(a.tr("命令", "Command")).Height(76).FillWidth()
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, a.tr("分组", "Group")).FontSize(interfaceTextSize(c, 12)).Bold()
+				ui.Row(c).AlignItems(ui.Center).Gap(6).FillWidth().Children(func() {
+					ui.TextInput(c, &form.Group).Label(a.tr("分组", "Group")).Placeholder(a.tr("可选，留空为未分组", "Optional, leave blank for ungrouped")).Grow(1).MinWidth(0)
+					if len(quickCommandGroups(a.settings.prefs.QuickCommands)) > 0 {
+						ui.Button(c, a.tr("选择", "Choose")).Menu(func(m *ui.Menu) {
+							a.quickCommandGroupMenu(m, a.settings.prefs.QuickCommands, form.Group, func(g string) { form.Group = g })
+						})
+					}
+				})
+			})
 			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 				ui.Checkbox(c, &form.AutoExecute, a.tr("插入后自动回车执行", "Auto-execute (append Enter)"))
 				ui.Spacer(c)
@@ -221,7 +244,7 @@ func (a *localTerm) quickCommandView(c *ui.Context, form *quickCommandForm) {
 
 func (a *localTerm) settingsQuickCommands(c *ui.Context) {
 	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, a.tr("集中管理快捷命令：支持排序、设置自动执行以及按全局或指定主机分类。", "Manage quick commands centrally: reorder, toggle auto-execute, and scope globally or to a specific host.")).
+		ui.Text(c, a.tr("集中管理快捷命令：支持分组、排序、设置自动执行以及按全局或指定主机分类。", "Manage quick commands centrally: group, reorder, toggle auto-execute, and scope globally or to a specific host.")).
 			TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
 		ui.PrimaryButton(c, a.tr("＋ 添加命令", "＋ Add Command")).OnClick(func() {
 			a.settings.draft.QuickCommands = append(a.settings.draft.QuickCommands, store.QuickCommand{
@@ -234,6 +257,7 @@ func (a *localTerm) settingsQuickCommands(c *ui.Context) {
 			TextColor(c.Theme().TextMuted).Margin(8, 0)
 		return
 	}
+	existingGroups := quickCommandGroups(a.settings.draft.QuickCommands)
 	moveUp, moveDown, deleteIdx := -1, -1, -1
 	for i := range a.settings.draft.QuickCommands {
 		cmd := &a.settings.draft.QuickCommands[i]
@@ -253,7 +277,13 @@ func (a *localTerm) settingsQuickCommands(c *ui.Context) {
 				}
 			})
 			ui.TextArea(key, &cmd.Command).Label(a.tr("命令", "Command")).Height(54).FillWidth()
-			ui.Row(key).AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Row(key).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.TextInput(key, &cmd.Group).Label(a.tr("分组", "Group")).Placeholder(a.tr("分组（可选）", "Group (optional)")).Width(130)
+				if len(existingGroups) > 0 {
+					ui.Button(key, "▾").Tooltip(a.tr("选择已有分组", "Choose existing group")).Menu(func(m *ui.Menu) {
+						a.quickCommandGroupMenu(m, a.settings.draft.QuickCommands, cmd.Group, func(g string) { cmd.Group = g })
+					})
+				}
 				ui.Checkbox(key, &cmd.AutoExecute, a.tr("自动执行", "Auto-execute"))
 				ui.Spacer(key)
 				ui.Button(key, a.tr("范围：", "Scope: ")+a.quickCommandScopeLabel(cmd.HostID)).Menu(func(m *ui.Menu) {

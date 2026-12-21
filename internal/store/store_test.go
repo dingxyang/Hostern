@@ -195,6 +195,9 @@ func TestQuickCommandAndSingleLineValidation(t *testing.T) {
 	if got := NormalizeQuickCommand("echo 1\r\necho 2\recho 3"); got != "echo 1\necho 2\necho 3" {
 		t.Fatalf("NormalizeQuickCommand = %q", got)
 	}
+	if got := NormalizeQuickCommandGroup("  GTSC\n\t部署  "); got != "GTSC部署" {
+		t.Fatalf("NormalizeQuickCommandGroup = %q", got)
+	}
 	if ValidQuickCommand("   \n\t ") {
 		t.Fatal("ValidQuickCommand accepted whitespace-only command")
 	}
