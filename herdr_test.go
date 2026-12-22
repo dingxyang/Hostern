@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/dingxyang/localterm/internal/herdr"
@@ -216,5 +219,157 @@ func TestRestoreLiveSplitWorkspace(t *testing.T) {
 	}
 	if len(state.Workspace) != 1 || state.Workspace[0].Focus != "t2" || state.Workspace[0].Root.Second.Address != "t2" {
 		t.Fatalf("saved layout=%+v", state.Workspace)
+	}
+}
+
+func TestHerdrStopDaemon(t *testing.T) {
+	stopped := false
+	app := &localTerm{
+		herdr: herdrState{
+			client: &herdr.Client{
+				StopFunc: func(context.Context) error {
+					stopped = true
+					return nil
+				},
+			},
+			connected:   true,
+			confirmStop: true,
+			version:     "0.1.21",
+			terminals:   []herdr.TerminalInfo{{Address: "t1", State: "live"}},
+			statuses:    map[string]*herdr.Status{"t1": {State: "working"}},
+		},
+	}
+
+	app.stopHerdrDaemon()
+	if !stopped {
+		t.Fatal("expected StopServer to be invoked")
+	}
+	if app.herdr.connected || app.herdr.confirmStop || app.herdr.version != "" || len(app.herdr.terminals) != 0 || len(app.herdr.statuses) != 0 || app.herdr.lastErr != "" {
+		t.Fatalf("unexpected herdr state after stop: %+v", app.herdr)
+	}
+
+	app.herdr.connected = true
+	app.herdr.client.StopFunc = func(context.Context) error { return errors.New("boom") }
+	app.stopHerdrDaemon()
+	if !app.herdr.connected {
+		t.Fatal("expected connected to remain true when stop fails")
+	}
+	if app.herdr.lastErr != "boom" {
+		t.Fatalf("expected lastErr=boom, got %q", app.herdr.lastErr)
+	}
+}
+
+func TestHerdrModalStopButton(t *testing.T) {
+	stopCount := 0
+	app := &localTerm{
+		settings: settingsState{
+			prefs: store.Preferences{Language: "en"}.WithDefaults("13"),
+		},
+		herdr: herdrState{
+			client: &herdr.Client{
+				StopFunc: func(context.Context) error {
+					stopCount++
+					return nil
+				},
+			},
+			connected: true,
+			version:   "0.1.21",
+			modalOpen: true,
+		},
+	}
+
+	// 1. No running terminals: clicking Stop stops immediately.
+	view := ui.NewTester(app.herdrModalView, 800, 600)
+	view.Frame()
+	if err := view.Click("Stop herdr-core"); err != nil {
+		t.Fatalf("click Stop herdr-core: %v", err)
+	}
+	if stopCount != 1 || app.herdr.connected {
+		t.Fatalf("expected immediate stop, stopCount=%d connected=%v", stopCount, app.herdr.connected)
+	}
+
+	// 2. With live terminals: first click asks for confirmation, cancel aborts, confirm stops.
+	app.herdr.connected = true
+	app.herdr.terminals = []herdr.TerminalInfo{{Address: "t1", State: "live"}}
+	view.Frame()
+	if err := view.Click("Stop herdr-core"); err != nil {
+		t.Fatalf("click Stop herdr-core with live terminals: %v", err)
+	}
+	if stopCount != 1 || !app.herdr.confirmStop {
+		t.Fatalf("expected confirmation prompt instead of immediate stop, stopCount=%d confirmStop=%v", stopCount, app.herdr.confirmStop)
+	}
+	view.Frame()
+	if err := view.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	if app.herdr.confirmStop || stopCount != 1 {
+		t.Fatalf("expected Cancel to clear confirmStop, confirmStop=%v stopCount=%d", app.herdr.confirmStop, stopCount)
+	}
+
+	view.Frame()
+	if err := view.Click("Stop herdr-core"); err != nil {
+		t.Fatalf("click Stop herdr-core after cancel: %v", err)
+	}
+	view.Frame()
+	if err := view.Click("Confirm Stop"); err != nil {
+		t.Fatalf("click Confirm Stop: %v", err)
+	}
+	if stopCount != 2 || app.herdr.connected || app.herdr.confirmStop {
+		t.Fatalf("expected daemon stopped after confirmation, stopCount=%d connected=%v confirmStop=%v", stopCount, app.herdr.connected, app.herdr.confirmStop)
+	}
+}
+
+func TestHerdrRefreshSilentDoesNotToggleLoadingOrShowOfflineError(t *testing.T) {
+	var seenLoading, seenRefreshing bool
+	dialErr := &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
+	var app *localTerm
+	app = &localTerm{
+		herdr: herdrState{
+			modalOpen: true,
+			client: &herdr.Client{
+				DialFunc: func(context.Context, bool) (io.ReadWriteCloser, error) {
+					seenLoading = app.herdr.loading
+					seenRefreshing = app.herdr.refreshing
+					return nil, dialErr
+				},
+			},
+		},
+	}
+
+	// Background/silent refresh must not toggle loading (prevents button flicker)
+	// and must not surface a red error banner when the daemon is simply offline.
+	app.refreshHerdrState()
+	if seenLoading {
+		t.Fatal("expected silent refreshHerdrState not to set loading=true")
+	}
+	if !seenRefreshing {
+		t.Fatal("expected silent refreshHerdrState to set refreshing=true while in flight")
+	}
+	if app.herdr.loading || app.herdr.refreshing {
+		t.Fatalf("expected loading/refreshing cleared after refresh, got loading=%v refreshing=%v", app.herdr.loading, app.herdr.refreshing)
+	}
+	if app.herdr.lastErr != "" {
+		t.Fatalf("expected no lastErr when daemon is not running, got %q", app.herdr.lastErr)
+	}
+
+	// Unexpected transport/protocol errors should still surface in the modal.
+	dialErr = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.EACCES)}
+	app.refreshHerdrState()
+	if app.herdr.lastErr == "" {
+		t.Fatal("expected unexpected error to populate lastErr")
+	}
+
+	// Interactive refresh toggles loading and clears stale lastErr when daemon is merely offline.
+	dialErr = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
+	seenLoading = false
+	app.refreshHerdrStateInteractive()
+	if !seenLoading {
+		t.Fatal("expected refreshHerdrStateInteractive to set loading=true")
+	}
+	if app.herdr.loading || app.herdr.refreshing {
+		t.Fatalf("expected loading/refreshing cleared after interactive refresh, got loading=%v refreshing=%v", app.herdr.loading, app.herdr.refreshing)
+	}
+	if app.herdr.lastErr != "" {
+		t.Fatalf("expected interactive refresh to clear stale error when offline, got %q", app.herdr.lastErr)
 	}
 }

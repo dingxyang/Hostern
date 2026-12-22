@@ -29,7 +29,9 @@ type herdrState struct {
 	terminals     []herdr.TerminalInfo
 	lastErr       string
 	loading       bool
+	refreshing    bool
 	modalOpen     bool
+	confirmStop   bool
 	pollStop      chan struct{}
 	pollRunning   bool
 	pollInterval  time.Duration
@@ -94,10 +96,22 @@ func (a *localTerm) ensureHerdrProbe() {
 }
 
 func (a *localTerm) refreshHerdrState() {
-	if a.herdr.loading {
+	a.refreshHerdrStateWith(false)
+}
+
+func (a *localTerm) refreshHerdrStateInteractive() {
+	a.herdr.lastErr = ""
+	a.refreshHerdrStateWith(true)
+}
+
+func (a *localTerm) refreshHerdrStateWith(showLoading bool) {
+	if a.herdr.loading || a.herdr.refreshing {
 		return
 	}
-	a.herdr.loading = true
+	a.herdr.refreshing = true
+	if showLoading {
+		a.herdr.loading = true
+	}
 	customPath := strings.TrimSpace(a.settings.prefs.HerdrCorePath)
 	clientOverride := a.herdr.client
 	existingBin := a.herdr.binaryPath
@@ -130,7 +144,10 @@ func (a *localTerm) refreshHerdrState() {
 			}
 		}
 		return func() {
-			a.herdr.loading = false
+			a.herdr.refreshing = false
+			if showLoading {
+				a.herdr.loading = false
+			}
 			if strings.TrimSpace(a.settings.prefs.HerdrCorePath) != customPath {
 				a.refreshHerdrState()
 				return
@@ -142,6 +159,7 @@ func (a *localTerm) refreshHerdrState() {
 			a.herdr.binaryPath, a.herdr.binaryKey = bin, customPath
 			if statusErr != nil {
 				a.herdr.connected = false
+				a.herdr.confirmStop = false
 				a.herdr.version = ""
 				a.herdr.terminals = nil
 				a.herdr.statuses = nil
@@ -149,7 +167,7 @@ func (a *localTerm) refreshHerdrState() {
 					a.workspace.restoreReported = true
 					a.workspace.terminalErrors = append(a.workspace.terminalErrors, a.tr("等待连接 herdr-core 以恢复工作区：", "Waiting for herdr-core to restore the workspace: ")+a.formatError(statusErr))
 				}
-				if a.herdr.modalOpen {
+				if a.herdr.modalOpen && !herdr.IsNotRunning(statusErr) {
 					a.herdr.lastErr = statusErr.Error()
 				}
 				return
@@ -218,6 +236,7 @@ func (a *localTerm) stopHerdrPolling() {
 
 func (a *localTerm) openHerdrModal() {
 	a.herdr.modalOpen = true
+	a.herdr.confirmStop = false
 	a.herdr.lastErr = ""
 	a.refreshHerdrState()
 	a.syncHerdrPolling()
@@ -225,6 +244,7 @@ func (a *localTerm) openHerdrModal() {
 
 func (a *localTerm) closeHerdrModal() {
 	a.herdr.modalOpen = false
+	a.herdr.confirmStop = false
 	a.syncHerdrPolling()
 }
 
@@ -233,6 +253,7 @@ func (a *localTerm) startHerdrDaemon() {
 		return
 	}
 	a.herdr.loading = true
+	a.herdr.confirmStop = false
 	a.herdr.lastErr = ""
 	client := a.herdrClient()
 	a.runTask(func() func() {
@@ -260,6 +281,34 @@ func (a *localTerm) startHerdrDaemon() {
 			a.updateHerdrTerminals(list)
 			a.restoreHerdrWorkspace(list)
 			a.herdr.lastErr = ""
+		}
+	})
+}
+
+func (a *localTerm) stopHerdrDaemon() {
+	if a.herdr.loading {
+		return
+	}
+	a.herdr.loading = true
+	a.herdr.confirmStop = false
+	a.herdr.lastErr = ""
+	client := a.herdrClient()
+	a.runTask(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		err := client.StopServer(ctx)
+		return func() {
+			a.herdr.loading = false
+			if err != nil {
+				a.herdr.lastErr = err.Error()
+				return
+			}
+			a.herdr.connected = false
+			a.herdr.version = ""
+			a.herdr.terminals = nil
+			a.herdr.statuses = nil
+			a.herdr.lastErr = ""
+			a.modals.palette.cached = false
 		}
 	})
 }
@@ -629,6 +678,9 @@ func (a *localTerm) herdrModalView(c *ui.Context) {
 	}
 	theme := c.Theme()
 	total, detached, _ := a.herdrCounts()
+	if a.herdr.confirmStop && (!a.herdr.connected || total == 0) {
+		a.herdr.confirmStop = false
+	}
 	attachedMap := a.attachedHerdrMap()
 	title := a.tr("后台终端 (herdr-core)", "Background Terminals (herdr-core)")
 
@@ -650,7 +702,7 @@ func (a *localTerm) herdrModalView(c *ui.Context) {
 				if detached > 0 {
 					ui.Button(c, a.tr("结束全部后台", "Kill Detached")).TextColor(theme.Danger).OnClick(a.killDetachedHerdrTerminals)
 				}
-				ui.Button(c, a.tr("刷新", "Refresh")).Disabled(a.herdr.loading).OnClick(a.refreshHerdrState)
+				ui.Button(c, a.tr("刷新", "Refresh")).Disabled(a.herdr.loading).OnClick(a.refreshHerdrStateInteractive)
 			})
 
 			if a.herdr.lastErr != "" {
@@ -742,8 +794,30 @@ func (a *localTerm) herdrModalView(c *ui.Context) {
 			}
 
 			// Footer
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				ui.Button(c, a.tr("关闭", "Close")).OnClick(a.closeHerdrModal)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				if a.herdr.connected {
+					if a.herdr.confirmStop {
+						ui.Text(c, fmt.Sprintf(a.tr("将终止全部 %d 个运行中的终端？", "Terminate all %d running terminals?"), total)).
+							FontSize(interfaceTextSize(c, 12)).TextColor(theme.Danger).Grow(1).MinWidth(0)
+						ui.Button(c, a.tr("取消", "Cancel")).Disabled(a.herdr.loading).OnClick(func() {
+							a.herdr.confirmStop = false
+						})
+						ui.Button(c, a.tr("确认停止", "Confirm Stop")).TextColor(theme.Danger).Disabled(a.herdr.loading).OnClick(a.stopHerdrDaemon)
+					} else {
+						ui.Button(c, a.tr("停止 herdr-core", "Stop herdr-core")).TextColor(theme.Danger).Disabled(a.herdr.loading).OnClick(func() {
+							if total > 0 {
+								a.herdr.confirmStop = true
+							} else {
+								a.stopHerdrDaemon()
+							}
+						})
+						ui.Spacer(c)
+						ui.Button(c, a.tr("关闭", "Close")).OnClick(a.closeHerdrModal)
+					}
+				} else {
+					ui.Spacer(c)
+					ui.Button(c, a.tr("关闭", "Close")).OnClick(a.closeHerdrModal)
+				}
 			})
 		})
 	}).Label(title)

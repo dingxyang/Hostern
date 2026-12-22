@@ -198,6 +198,8 @@ type Client struct {
 	BinaryPath string
 	// DialFunc overrides Dial when non-nil (useful for tests or custom transports).
 	DialFunc func(ctx context.Context, autoStart bool) (io.ReadWriteCloser, error)
+	// StopFunc overrides StopServer when non-nil (useful for tests).
+	StopFunc func(ctx context.Context) error
 }
 
 func (c *Client) dial(ctx context.Context, autoStart bool) (io.ReadWriteCloser, error) {
@@ -302,6 +304,14 @@ func (c *Client) EnsureRunning(ctx context.Context) (*ServerStatus, error) {
 		return nil, err
 	}
 	return &res, nil
+}
+
+// StopServer stops the running herdr-core daemon.
+func (c *Client) StopServer(ctx context.Context) error {
+	if c.StopFunc != nil {
+		return c.StopFunc(ctx)
+	}
+	return StopServer(ctx, c.SocketPath, c.BinaryPath)
 }
 
 // List returns live terminals (and finished terminals when includeAll is true).

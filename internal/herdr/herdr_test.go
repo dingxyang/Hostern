@@ -6,9 +6,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -350,5 +355,94 @@ func TestSilentPeerCancellation(t *testing.T) {
 				t.Fatal("blocked after cancellation")
 			}
 		})
+	}
+}
+
+func TestClientStopServer(t *testing.T) {
+	called := false
+	client := &Client{
+		StopFunc: func(context.Context) error {
+			called = true
+			return nil
+		},
+	}
+	if err := client.StopServer(context.Background()); err != nil {
+		t.Fatalf("StopServer: %v", err)
+	}
+	if !called {
+		t.Fatal("expected StopFunc to be called")
+	}
+
+	wantErr := errors.New("stop failed")
+	client.StopFunc = func(context.Context) error { return wantErr }
+	if err := client.StopServer(context.Background()); !errors.Is(err, wantErr) {
+		t.Fatalf("got %v, want %v", err, wantErr)
+	}
+}
+
+func TestStopServerUnixSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test")
+	}
+	if err := StopServer(context.Background(), "", ""); err == nil {
+		t.Fatal("expected error when binary is empty")
+	}
+
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "hc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	argsLog := filepath.Join(dir, "args.txt")
+	script := filepath.Join(dir, "fake-hc")
+	body := "#!/bin/sh\necho \"$@\" > " + argsLog + "\nrm -f \"$HC_SOCKET\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	if err := StopServer(context.Background(), sock, script); err != nil {
+		t.Fatalf("StopServer: %v", err)
+	}
+	gotArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read args log: %v", err)
+	}
+	if string(bytes.TrimSpace(gotArgs)) != "server stop" {
+		t.Fatalf("expected 'server stop', got %q", string(gotArgs))
+	}
+}
+
+func TestIsNotRunning(t *testing.T) {
+	if IsNotRunning(nil) {
+		t.Fatal("nil error should not report not running")
+	}
+	for _, err := range []error{
+		os.ErrNotExist,
+		&net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)},
+		&net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)},
+		errors.New("herdr-core (hc) not found"),
+	} {
+		if !IsNotRunning(err) {
+			t.Fatalf("expected IsNotRunning(%v) == true", err)
+		}
+	}
+	for _, err := range []error{
+		errors.New("boom"),
+		&net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.EACCES)},
+	} {
+		if IsNotRunning(err) {
+			t.Fatalf("expected IsNotRunning(%v) == false", err)
+		}
 	}
 }

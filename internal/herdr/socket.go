@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dingxyang/localterm/internal/sysenv"
@@ -117,6 +118,19 @@ func FindBinary(customPath string) string {
 	return ""
 }
 
+// IsNotRunning reports whether err indicates that the herdr-core daemon is
+// simply not running (missing or stale socket, or hc binary not installed),
+// rather than an unexpected transport or protocol failure.
+func IsNotRunning(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	return strings.Contains(err.Error(), "herdr-core (hc) not found")
+}
+
 // Dial connects to herdr-core using direct Unix sockets on Unix (auto-starting
 // the daemon if needed when autoStart is true), or `hc connect` on Windows / fallback.
 func Dial(ctx context.Context, socketOverride, binary string, autoStart bool) (io.ReadWriteCloser, error) {
@@ -181,6 +195,9 @@ func EnsureServer(ctx context.Context, socketOverride, binary string) error {
 	startCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(startCtx, binary, "server", "start")
+	if s := strings.TrimSpace(socketOverride); s != "" {
+		cmd.Env = append(os.Environ(), "HC_SOCKET="+s)
+	}
 	hideConsoleWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -206,6 +223,45 @@ func EnsureServer(ctx context.Context, socketOverride, binary string) error {
 		}
 	}
 	return errors.New("herdr-core daemon started but socket did not become ready")
+}
+
+// StopServer stops the running herdr-core daemon via `hc server stop`.
+func StopServer(ctx context.Context, socketOverride, binary string) error {
+	if strings.TrimSpace(binary) == "" {
+		return errors.New("herdr-core (hc) binary not configured or found")
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(stopCtx, binary, "server", "stop")
+	if s := strings.TrimSpace(socketOverride); s != "" {
+		cmd.Env = append(os.Environ(), "HC_SOCKET="+s)
+	}
+	hideConsoleWindow(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("hc server stop: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("hc server stop: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := dialUnixCandidates(ctx, socketOverride)
+		if err != nil {
+			return nil
+		}
+		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+	return errors.New("herdr-core daemon did not stop in time")
 }
 
 // stdioConn wraps `hc connect` over stdin/stdout as an io.ReadWriteCloser.
