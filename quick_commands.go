@@ -1,12 +1,71 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/dingxyang/localterm/internal/store"
 	"github.com/egoist/mygo/ui"
 )
+
+var quickCommandParamRe = regexp.MustCompile(`\{\{([^{}=\r\n]+?)(?:=([^{}\r\n]*))?\}\}`)
+
+type quickCommandParam struct {
+	Name    string
+	Default string
+}
+
+type quickCommandVarsModal struct {
+	open        bool
+	session     *session
+	cmd         store.QuickCommand
+	params      []quickCommandParam
+	values      []string
+	autoExecute bool
+}
+
+func parseQuickCommandParams(tmpl string) []quickCommandParam {
+	matches := quickCommandParamRe.FindAllStringSubmatch(tmpl, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var out []quickCommandParam
+	indexByName := make(map[string]int)
+	for _, m := range matches {
+		name := strings.TrimSpace(m[1])
+		if name == "" {
+			continue
+		}
+		def := m[2]
+		if idx, exists := indexByName[name]; exists {
+			if out[idx].Default == "" && def != "" {
+				out[idx].Default = def
+			}
+			continue
+		}
+		indexByName[name] = len(out)
+		out = append(out, quickCommandParam{Name: name, Default: def})
+	}
+	return out
+}
+
+func expandQuickCommandParams(tmpl string, values map[string]string) string {
+	return quickCommandParamRe.ReplaceAllStringFunc(tmpl, func(raw string) string {
+		sub := quickCommandParamRe.FindStringSubmatch(raw)
+		if len(sub) < 2 {
+			return raw
+		}
+		name := strings.TrimSpace(sub[1])
+		if name == "" {
+			return raw
+		}
+		if val, ok := values[name]; ok {
+			return val
+		}
+		return sub[2]
+	})
+}
 
 type quickCommandForm struct {
 	store.QuickCommand
@@ -16,15 +75,107 @@ type quickCommandForm struct {
 }
 
 func (a *localTerm) runQuickCommand(s *session, cmd store.QuickCommand) {
+	if s == nil || s.activeTerm() == nil {
+		return
+	}
+	params := parseQuickCommandParams(cmd.Command)
+	if len(params) > 0 {
+		vals := make([]string, len(params))
+		for i, p := range params {
+			vals[i] = p.Default
+		}
+		a.modals.quickCommandVars = &quickCommandVarsModal{
+			open:        true,
+			session:     s,
+			cmd:         cmd,
+			params:      params,
+			values:      vals,
+			autoExecute: cmd.AutoExecute,
+		}
+		return
+	}
+	a.executeResolvedQuickCommand(s, cmd.Command, cmd.AutoExecute)
+}
+
+func (a *localTerm) executeResolvedQuickCommand(s *session, command string, autoExecute bool) {
+	if s == nil {
+		return
+	}
+	activePane := s.activePaneNode()
 	term := s.activeTerm()
 	if term == nil {
 		return
 	}
-	term.Paste(store.NormalizeQuickCommand(cmd.Command))
-	if cmd.AutoExecute {
+	normalized := store.NormalizeQuickCommand(command)
+	term.Paste(normalized)
+	if autoExecute {
 		term.Send([]byte("\r"))
 	}
+	if activePane != nil && a.isPaneBroadcasting(activePane) {
+		a.broadcastToPeers(activePane, nil, normalized, true)
+		if autoExecute {
+			a.broadcastToPeers(activePane, []byte("\r"), "", false)
+		}
+	}
 	a.workspace.focusTab = true
+}
+
+func (a *localTerm) quickCommandVarsView(c *ui.Context, modal *quickCommandVarsModal) {
+	if modal == nil || !modal.open {
+		return
+	}
+	c = c.Key(modal)
+	theme := c.Theme()
+	valMap := make(map[string]string, len(modal.params))
+	for i, p := range modal.params {
+		if i < len(modal.values) {
+			valMap[p.Name] = modal.values[i]
+		}
+	}
+	expanded := store.NormalizeQuickCommand(expandQuickCommandParams(modal.cmd.Command, valMap))
+	submit := func() {
+		target := modal.session
+		autoExec := modal.autoExecute
+		modal.open = false
+		a.executeResolvedQuickCommand(target, expanded, autoExec)
+	}
+
+	ui.Modal(c, &modal.open, func() {
+		ui.Column(c).Width(440).Gap(10).Children(func() {
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				ui.Text(c, modal.cmd.Name).FontSize(interfaceTextSize(c, 17)).Bold()
+				ui.Text(c, a.tr("填写命令参数后插入终端", "Fill parameters before inserting into terminal")).
+					FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+			})
+			ui.Scroll(c).FillWidth().MaxHeight(220).Children(func() {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
+					for i := range modal.params {
+						idx := i
+						param := modal.params[idx]
+						inp := formInput(c.Key(param.Name), param.Name, &modal.values[idx], param.Default).OnSubmit(submit)
+						if idx == 0 {
+							inp.AutoFocus()
+						}
+					}
+				})
+			})
+			ui.Column(c).FillWidth().Padding(8, 10).Gap(4).Radius(6).
+				Background(theme.Surface).Border(1, theme.Border).Children(func() {
+				ui.Text(c, a.tr("预览命令", "Command preview")).FontSize(interfaceTextSize(c, 10.5)).Bold().TextColor(theme.TextMuted)
+				ui.Text(c, expanded).Font(terminalFontFor(a.settings.prefs).Family).
+					FontSize(interfaceTextSize(c, 12)).TextColor(theme.Text)
+			})
+			ui.Checkbox(c, &modal.autoExecute, a.tr("插入后自动回车执行", "Auto-execute (append Enter)"))
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				ui.Button(c, a.tr("取消", "Cancel")).OnClick(func() { modal.open = false })
+				actionLabel := a.tr("插入命令", "Insert")
+				if modal.autoExecute {
+					actionLabel = a.tr("立即执行", "Run Now")
+				}
+				ui.PrimaryButton(c, actionLabel).OnClick(submit)
+			})
+		})
+	})
 }
 
 func (a *localTerm) quickCommandsForSession(s *session) []store.QuickCommand {
@@ -229,8 +380,8 @@ func (a *localTerm) quickCommandView(c *ui.Context, form *quickCommandForm) {
 					a.quickCommandScopeMenu(m, form.HostID, func(id string) { form.HostID = id })
 				})
 			})
-			ui.Text(c, a.tr("默认将命令插入终端，勾选自动执行后会立即按回车运行。", "Inserts the command into the terminal, or runs it immediately when Auto-execute is checked.")).
-				TextColor(c.Theme().TextMuted)
+			ui.Text(c, a.tr("支持 {{变量}} 或 {{端口=8080}} 参数占位符；勾选自动执行后会立即按回车运行。", "Supports {{var}} or {{port=8080}} placeholders; runs immediately when Auto-execute is checked.")).
+				FontSize(interfaceTextSize(c, 11.5)).TextColor(c.Theme().TextMuted)
 			if form.err != "" {
 				ui.Text(c, form.err).TextColor(c.Theme().Danger)
 			}

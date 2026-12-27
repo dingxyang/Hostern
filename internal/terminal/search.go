@@ -27,18 +27,24 @@ func (t *Terminal) Lines() []string {
 // Search finds all matches of query across the terminal's scrollback and active screen.
 // Non-regex search is case-insensitive.
 func (t *Terminal) Search(query string, useRegex bool) ([]SearchMatch, error) {
+	return t.SearchWithOptions(query, useRegex, useRegex)
+}
+
+// SearchWithOptions finds all matches of query with explicit regex and case-sensitivity flags.
+func (t *Terminal) SearchWithOptions(query string, useRegex, caseSensitive bool) ([]SearchMatch, error) {
 	if query == "" {
 		return nil, nil
 	}
-	var re *regexp.Regexp
-	var err error
-	if useRegex {
-		re, err = regexp.Compile(query)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+	pattern := query
+	if !useRegex {
+		pattern = regexp.QuoteMeta(query)
+	}
+	if !caseSensitive {
+		pattern = "(?i)" + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

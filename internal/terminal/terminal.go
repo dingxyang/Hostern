@@ -185,6 +185,13 @@ type Terminal struct {
 	searchMatches      []SearchMatch
 	searchCurrent      int
 	v                  *view
+
+	inputHookMu sync.RWMutex
+	inputHook   func(data []byte, pasteText string, isPaste bool)
+
+	logMu   sync.Mutex
+	logFile io.WriteCloser
+	logPath string
 }
 
 // gridSize is the size of the screen in cells and of a cell in pixels.
@@ -419,6 +426,7 @@ func (t *Terminal) read() {
 
 // write processes output, then runs the callbacks of what it did.
 func (t *Terminal) write(p []byte) {
+	t.writeLog(p)
 	t.mu.Lock()
 	var ev events
 	var title string
@@ -453,6 +461,7 @@ func (t *Terminal) fire(ev events, title string) {
 
 // ended marks the program ended, once its output did.
 func (t *Terminal) ended() {
+	_ = t.StopLogging()
 	t.closeSrc()
 	if t.proc != nil {
 		code, _ := t.proc.Wait()
@@ -614,6 +623,78 @@ func (t *Terminal) Text() string {
 	return t.term.Text()
 }
 
+// SetUserInputHook registers a callback invoked whenever direct user typing or pasting occurs in the view.
+func (t *Terminal) SetUserInputHook(fn func(data []byte, pasteText string, isPaste bool)) {
+	t.inputHookMu.Lock()
+	t.inputHook = fn
+	t.inputHookMu.Unlock()
+}
+
+func (t *Terminal) notifyUserInput(data []byte, pasteText string, isPaste bool) {
+	t.inputHookMu.RLock()
+	fn := t.inputHook
+	t.inputHookMu.RUnlock()
+	if fn != nil {
+		var copied []byte
+		if len(data) > 0 {
+			copied = append([]byte(nil), data...)
+		}
+		fn(copied, pasteText, isPaste)
+	}
+}
+
+// StartLogging appends all subsequent terminal output bytes to path.
+func (t *Terminal) StartLogging(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("empty log path")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	t.logMu.Lock()
+	prev := t.logFile
+	t.logFile = f
+	t.logPath = path
+	t.logMu.Unlock()
+	if prev != nil {
+		_ = prev.Close()
+	}
+	return nil
+}
+
+// StopLogging closes the active output log file, if any.
+func (t *Terminal) StopLogging() error {
+	t.logMu.Lock()
+	prev := t.logFile
+	t.logFile = nil
+	t.logPath = ""
+	t.logMu.Unlock()
+	if prev != nil {
+		return prev.Close()
+	}
+	return nil
+}
+
+// LogPath returns the active output log file path, or "" if logging is inactive.
+func (t *Terminal) LogPath() string {
+	t.logMu.Lock()
+	defer t.logMu.Unlock()
+	return t.logPath
+}
+
+func (t *Terminal) writeLog(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	t.logMu.Lock()
+	f := t.logFile
+	t.logMu.Unlock()
+	if f != nil {
+		_, _ = f.Write(p)
+	}
+}
+
 // Resize sets the size of the screen in cells, for a terminal no view
 // shows, as one a server keeps for a session while no window does: a view
 // sets the size of the terminal it shows.
@@ -665,6 +746,7 @@ func (t *Terminal) Feed(data []byte) { t.write(data) }
 // closed, and the terminal frees its memory. A view of it then shows
 // nothing.
 func (t *Terminal) Close() error {
+	_ = t.StopLogging()
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()

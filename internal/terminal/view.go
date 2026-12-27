@@ -535,6 +535,9 @@ func (v *view) encodeKey(k vt.KeyEvent, press bool) bool {
 		t.term.ScrollToBottom()
 		t.term.SetSelection(nil)
 	}
+	if k.Action != vt.KeyRelease {
+		go t.notifyUserInput(b, "", false)
+	}
 	return true
 }
 
@@ -561,6 +564,7 @@ func (v *view) sendText(text string) {
 	}
 	t.mu.Unlock()
 	t.Send([]byte(text))
+	t.notifyUserInput([]byte(text), "", false)
 	v.blinkStart = time.Now()
 }
 
@@ -584,6 +588,7 @@ func (v *view) paste() {
 	}
 	if text != "" {
 		v.t.Paste(text)
+		v.t.notifyUserInput(nil, text, true)
 	}
 }
 

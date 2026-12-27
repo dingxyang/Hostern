@@ -16,13 +16,14 @@ import (
 )
 
 type paletteState struct {
-	cached      bool
-	cachedQuery string
-	items       []paletteItem
-	open        bool
-	query       string
-	selected    int
-	focusInput  bool
+	cached           bool
+	cachedQuery      string
+	items            []paletteItem
+	open             bool
+	query            string
+	selected         int
+	focusInput       bool
+	scrollToSelected bool
 }
 
 type paletteItem struct {
@@ -30,6 +31,7 @@ type paletteItem struct {
 	category string
 	title    string
 	subtitle string
+	shortcut string
 	score    int
 	run      func(c *ui.Context)
 }
@@ -41,6 +43,17 @@ func (a *localTerm) openCommandPalette() {
 	}
 }
 
+func (a *localTerm) shortcutDisplay(index int) string {
+	chord := a.settings.prefs.Shortcuts[index]
+	if !validShortcut(chord) {
+		chord = shortcutActions[index].defaultChord
+	}
+	if chord == "—" {
+		return ""
+	}
+	return chord
+}
+
 func (a *localTerm) paletteItems(query string) []paletteItem {
 	recentRank := make(map[string]int, len(a.settings.state.RecentConnections))
 	for i, id := range a.settings.state.RecentConnections {
@@ -48,7 +61,7 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 	}
 
 	var items []paletteItem
-	add := func(id, category, title, subtitle, searchText string, boost int, run func(*ui.Context)) {
+	add := func(id, category, title, subtitle, shortcut, searchText string, boost int, run func(*ui.Context)) {
 		score, ok := palettematch.Match(query, searchText)
 		if !ok {
 			return
@@ -58,13 +71,14 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 			category: category,
 			title:    title,
 			subtitle: subtitle,
+			shortcut: shortcut,
 			score:    score + boost,
 			run:      run,
 		})
 	}
 
 	// 1. Open tabs
-	for _, s := range a.workspace.tabs {
+	for i, s := range a.workspace.tabs {
 		tab := s
 		sub := a.tr("已打开页签", "Open tab")
 		if tab.files != nil && tab.files.localOnly {
@@ -74,7 +88,13 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		} else if tab.preview != nil {
 			sub = a.tr("远程文件预览", "Remote File Preview")
 		}
-		add(fmt.Sprintf("tab:%p", tab), a.tr("页签", "Tab"), tab.name, sub, tab.name+" "+sub, 80, func(_ *ui.Context) {
+		chord := ""
+		if i < 9 && (a.settings.prefs.ViewMode != viewModeProjects || a.sessionProject(tab) == a.workspace.projectID) {
+			if visIdx := slices.Index(a.visibleTabs(), tab); visIdx >= 0 && visIdx < 9 {
+				chord = fmt.Sprintf("⌘%d", visIdx+1)
+			}
+		}
+		add(fmt.Sprintf("tab:%p", tab), a.tr("页签", "Tab"), tab.name, sub, chord, tab.name+" "+sub, 80, func(_ *ui.Context) {
 			a.activate(tab)
 		})
 	}
@@ -85,14 +105,14 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		boost := recentRank[entry.ID] * 12
 		switch entry.Kind {
 		case store.Host:
-			add("ssh:"+entry.ID, "SSH", entry.Name, entry.Host, entry.Name+" "+entry.Host+" "+entry.User+" ssh", boost+40, func(_ *ui.Context) {
+			add("ssh:"+entry.ID, "SSH", entry.Name, entry.Host, "", entry.Name+" "+entry.Host+" "+entry.User+" ssh", boost+40, func(_ *ui.Context) {
 				a.launch(entry)
 			})
-			add("sftp:"+entry.ID, "SFTP", entry.Name+" · SFTP", entry.Host, entry.Name+" "+entry.Host+" sftp", boost+20, func(_ *ui.Context) {
+			add("sftp:"+entry.ID, "SFTP", entry.Name+" · SFTP", entry.Host, "", entry.Name+" "+entry.Host+" sftp", boost+20, func(_ *ui.Context) {
 				a.launchSFTP(entry)
 			})
 		case store.Local:
-			add("local:"+entry.ID, a.tr("目录", "Dir"), entry.Name, entry.Path, entry.Name+" "+entry.Path+" local", boost+35, func(_ *ui.Context) {
+			add("local:"+entry.ID, a.tr("目录", "Dir"), entry.Name, entry.Path, "", entry.Name+" "+entry.Path+" local", boost+35, func(_ *ui.Context) {
 				a.launch(entry)
 			})
 		}
@@ -116,7 +136,7 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 					if g := store.NormalizeQuickCommandGroup(cmd.Group); g != "" {
 						title = g + " / " + cmd.Name
 					}
-					add(fmt.Sprintf("qc:%d", i), a.tr("命令", "Cmd"), title, cmd.Command, cmd.Group+" "+cmd.Name+" "+cmd.Command, 10, func(_ *ui.Context) {
+					add(fmt.Sprintf("qc:%d", i), a.tr("命令", "Cmd"), title, cmd.Command, "", cmd.Group+" "+cmd.Name+" "+cmd.Command, 10, func(_ *ui.Context) {
 						a.runQuickCommand(s, cmd)
 					})
 				}
@@ -124,7 +144,222 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		}
 	}
 
-	// 4. App actions (herdr-core background terminals / Check for updates)
+	// 4. Session, split pane, and Agent actions
+	actionCat := a.tr("操作", "Act")
+	add("action:new-terminal", actionCat,
+		a.tr("新建默认终端", "New Default Terminal"),
+		a.tr("在当前工作目录或项目打开新终端", "Open a new terminal in the current directory or project"),
+		a.shortcutDisplay(0),
+		"新建终端 本地终端 new local default terminal shell", 18, func(c *ui.Context) {
+			a.openDefaultTerminal(c)
+		})
+	add("action:local-files", actionCat,
+		a.tr("打开本地文件管理", "Open Local File Manager"),
+		a.tr("浏览和管理本机目录文件", "Browse and manage local files"),
+		"",
+		"本地文件管理 文件浏览器 local file manager finder browse", 12, func(_ *ui.Context) {
+			dir, pid := "", ""
+			if a.settings.prefs.ViewMode == viewModeProjects {
+				if p := a.tree.byID(a.workspace.projectID); p.Kind == store.Local {
+					dir, pid = p.Path, p.ID
+				}
+			}
+			a.launchLocalFiles(dir, pid)
+		})
+
+	a.ensureAgentProbes()
+	project := store.Entry{}
+	if a.settings.prefs.ViewMode == viewModeProjects {
+		project = a.tree.byID(a.workspace.projectID)
+	}
+	for _, ag := range a.effectiveAgents() {
+		agent := ag
+		name := strings.TrimSpace(agent.Name)
+		if name == "" {
+			name = agent.Command
+		}
+		resolved := a.probes.agentPaths[strings.TrimSpace(agent.Command)]
+		if resolved == "" {
+			continue
+		}
+		add("agent:"+agent.ID+":"+name, "Agent",
+			a.tr("启动 ", "Launch ")+name,
+			resolved, "",
+			"agent ai cli 启动 launch "+name+" "+agent.Command, 16, func(c *ui.Context) {
+				a.launchAgentInEntry(c, project, agent, resolved)
+			})
+	}
+
+	if active := a.workspace.active; active != nil {
+		if active.isTerminal() {
+			add("action:split-right", actionCat,
+				a.tr("向右分屏", "Split Right"),
+				active.name, "⌘D",
+				"向右分屏 左右分屏 split right horizontal pane", 14, func(_ *ui.Context) {
+					a.splitActiveTab(splitHorizontal)
+				})
+			add("action:split-down", actionCat,
+				a.tr("向下分屏", "Split Down"),
+				active.name, "⌘⇧D",
+				"向下分屏 上下分屏 split down vertical pane", 14, func(_ *ui.Context) {
+					a.splitActiveTab(splitVertical)
+				})
+			if _, isHost := a.sessionHostEntry(active, active.activePaneNode()); isHost {
+				add("action:split-right-sftp", actionCat,
+					a.tr("向右分屏打开 SFTP", "Split Right with SFTP"),
+					active.name, "",
+					"向右分屏 sftp split right sftp files", 13, func(_ *ui.Context) {
+						a.splitTabWithSFTP(active, splitHorizontal)
+					})
+					add("action:split-down-sftp", actionCat,
+						a.tr("向下分屏打开 SFTP", "Split Down with SFTP"),
+						active.name, "",
+						"向下分屏 sftp split down sftp files", 13, func(_ *ui.Context) {
+							a.splitTabWithSFTP(active, splitVertical)
+						})
+				}
+				if a.canManageSessionTunnels(active) {
+					add("action:ssh-tunnels", actionCat,
+						a.tr("管理 SSH 动态隧道…", "Manage SSH Tunnels…"),
+						active.name, "",
+						"隧道 端口转发 ssh tunnel port forward local remote socks", 14, func(_ *ui.Context) {
+							a.openTunnelManager(active)
+						})
+				}
+			if active.paneCount() > 1 {
+				zoomTitle := a.tr("最大化当前分屏", "Maximize Active Pane")
+				if active.zoomedPane != nil {
+					zoomTitle = a.tr("还原分屏布局", "Restore Split Layout")
+				}
+				add("action:zoom-pane", actionCat, zoomTitle, active.name, "⌘⇧↩",
+					"最大化 还原 分屏 zoom maximize restore pane", 13, func(_ *ui.Context) {
+						a.toggleZoomActivePane()
+					})
+			}
+			if active.activeTerm() != nil {
+				add("action:find-terminal", actionCat,
+					a.tr("在终端中查找…", "Find in Terminal…"),
+					active.name, "⌘F",
+					"查找 搜索 终端 find search scrollback", 13, func(_ *ui.Context) {
+						a.openTerminalSearch()
+					})
+				add("action:zoom-in", actionCat,
+					a.tr("放大终端字号", "Zoom In Terminal"),
+					"", "⌘+",
+					"放大 字号 字体 zoom in font size bigger", 8, func(_ *ui.Context) {
+						a.zoomActiveTerminal(1)
+					})
+				add("action:zoom-out", actionCat,
+					a.tr("缩小终端字号", "Zoom Out Terminal"),
+					"", "⌘-",
+					"缩小 字号 字体 zoom out font size smaller", 8, func(_ *ui.Context) {
+						a.zoomActiveTerminal(-1)
+					})
+				add("action:zoom-reset", actionCat,
+					a.tr("重置终端字号", "Reset Terminal Font Size"),
+					"", "⌘0",
+					"重置 实际 字号 字体 reset actual zoom font size", 8, func(_ *ui.Context) {
+						a.zoomActiveTerminal(0)
+					})
+				logTitle := a.tr("录制终端输出到文件…", "Record Terminal Output to File…")
+				if lp := active.activeTerm().LogPath(); lp != "" {
+					logTitle = a.tr("停止终端日志录制", "Stop Terminal Session Logging")
+				}
+				add("action:session-log", actionCat, logTitle, active.name, "",
+					"录制 日志 输出 文件 record session log output file", 9, func(_ *ui.Context) {
+						a.toggleSessionLogging(active, active.activePaneNode())
+					})
+			}
+		}
+	}
+	if len(a.allLiveTerminalPanes()) >= 2 {
+		bTitle := a.tr("多终端广播输入…", "Broadcast Input to Terminals…")
+		if a.activeBroadcastCount() >= 2 {
+			bTitle = a.tr("停止多终端广播输入", "Stop Terminal Broadcast Input")
+		}
+		add("action:broadcast-toggle", actionCat, bTitle, "", "⌘⇧I",
+			"广播 同步 多终端 输入 broadcast multi exec sync input", 13, func(_ *ui.Context) {
+				a.toggleTabBroadcast(a.workspace.active)
+			})
+		add("action:broadcast-picker", actionCat,
+			a.tr("选择广播目标终端…", "Select Broadcast Targets…"),
+			"", "",
+			"选择 广播 目标 终端 select broadcast targets", 11, func(_ *ui.Context) {
+				a.openBroadcastPicker()
+			})
+	}
+	if active := a.workspace.active; active != nil {
+		add("action:rename-tab", actionCat,
+			a.tr("重命名当前页签…", "Rename Current Tab…"),
+			active.name, "",
+			"重命名 页签 标题 rename tab title", 11, func(_ *ui.Context) {
+				a.openTabTitle(active)
+			})
+		if active.preview == nil {
+			add("action:duplicate-tab", actionCat,
+				a.tr("复制当前页签", "Duplicate Current Tab"),
+				active.name, "",
+				"复制 克隆 页签 duplicate clone tab", 11, func(_ *ui.Context) {
+					a.duplicateTab(active)
+				})
+		}
+		add("action:close-tab", actionCat,
+			a.tr("关闭当前页签", "Close Current Tab"),
+			active.name, a.shortcutDisplay(1),
+			"关闭 页签 close current tab", 9, func(_ *ui.Context) {
+				a.requestCloseTab(active)
+			})
+	}
+
+	// 5. Connection tree & import actions
+	if a.tree.storeError == nil {
+		add("action:new-host", actionCat,
+			a.tr("新建远程主机连接…", "New SSH Connection…"),
+			"", "",
+			"新建 添加 远程 主机 连接 new add ssh host connection", 12, func(_ *ui.Context) {
+				a.newEntry(store.Host, a.selectedEntry(), true)
+			})
+		add("action:new-local-dir", actionCat,
+			a.tr("新建本地工作目录…", "New Local Directory…"),
+			"", "",
+			"新建 添加 本地 工作 目录 new add local working directory folder", 12, func(_ *ui.Context) {
+				a.newEntry(store.Local, a.selectedEntry(), true)
+			})
+		add("action:import-ssh", actionCat,
+			a.tr("从 ~/.ssh/config 导入主机…", "Import Hosts from ~/.ssh/config…"),
+			"~/.ssh/config", "",
+			"导入 ssh config import hosts", 12, func(_ *ui.Context) {
+				a.openSSHConfigImport()
+			})
+	}
+
+	// 6. View mode, theme, settings, herdr-core & updates
+	viewCat := a.tr("视图", "View")
+	add("action:toggle-sidebar", viewCat,
+		a.tr("切换侧栏显示", "Toggle Sidebar"),
+		"", a.shortcutDisplay(2),
+		"切换 显示 隐藏 侧栏 toggle show hide sidebar", 10, func(_ *ui.Context) {
+			a.toggleSidebar()
+		})
+	for _, mode := range workspaceViewModes {
+		targetMode := mode.id
+		if a.currentViewMode() == targetMode {
+			continue
+		}
+		label := a.tr("切换到", "Switch to ") + a.tr(mode.zh, mode.en)
+		add("action:view-"+string(targetMode), viewCat, label, "", a.shortcutDisplay(4),
+			"切换 视图 布局 switch view mode layout "+mode.zh+" "+mode.en, 10, func(_ *ui.Context) {
+				a.setViewMode(targetMode)
+			})
+	}
+	add("action:open-settings", viewCat,
+		a.tr("打开系统设置…", "Open Settings…"),
+		a.tr("外观、快捷键、Agent、快捷命令与主题", "Appearance, shortcuts, Agents, snippets, and themes"),
+		a.shortcutDisplay(3),
+		"打开 系统 设置 偏好 open settings preferences appearance theme shortcuts", 14, func(_ *ui.Context) {
+			a.openSettings()
+		})
+
 	{
 		total, detached, _ := a.herdrCounts()
 		sub := a.tr("查看与管理后台运行的 herdr-core 终端", "View and manage background herdr-core terminals")
@@ -133,14 +368,14 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		}
 		add("action:herdr-background", a.tr("后台", "BG"),
 			a.tr("后台终端 (herdr-core)", "Background Terminals (herdr-core)"),
-			sub, "herdr herdr-core hc background 后台 终端 持久化", 15, func(_ *ui.Context) {
+			sub, "", "herdr herdr-core hc background 后台 终端 持久化", 15, func(_ *ui.Context) {
 				a.openHerdrModal()
 			})
 	}
 	if a.updates.installed {
 		add("action:relaunch-update", a.tr("更新", "Update"),
 			a.tr("重启以完成更新", "Restart to Apply Update"),
-			formatVersionLabel(a.updates.availableVersion),
+			formatVersionLabel(a.updates.availableVersion), "",
 			"更新 重启 update restart relaunch github", 5, func(_ *ui.Context) {
 				a.relaunchForUpdate()
 			})
@@ -151,7 +386,7 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 		}
 		add("action:check-updates", a.tr("更新", "Update"),
 			a.tr("检查更新…", "Check for Updates…"),
-			sub,
+			sub, "",
 			"检查更新 更新 版本 check for updates update version github", 5, func(_ *ui.Context) {
 				a.checkForUpdates()
 			})
@@ -160,8 +395,8 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].score > items[j].score
 	})
-	if len(items) > 40 {
-		items = items[:40]
+	if len(items) > 60 {
+		items = items[:60]
 	}
 	return items
 }
@@ -187,8 +422,16 @@ func (a *localTerm) paletteView(c *ui.Context) {
 		p.selected = 0
 	}
 
+	chooseSelected := func() {
+		if len(items) > 0 && p.selected < len(items) {
+			chosen := items[p.selected]
+			p.open = false
+			chosen.run(c)
+		}
+	}
+
 	ui.Modal(c, &open, func() {
-		col := ui.Column(c).Width(520).MaxHeight(440).Gap(8)
+		col := ui.Column(c).Width(560).MaxHeight(460).Gap(8)
 		col.HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind != ui.InputKeyDown {
 				return false
@@ -201,19 +444,17 @@ func (a *localTerm) paletteView(c *ui.Context) {
 			case ui.KeyDown:
 				if len(items) > 0 {
 					p.selected = (p.selected + 1) % len(items)
+					p.scrollToSelected = true
 				}
 				return true
 			case ui.KeyUp:
 				if len(items) > 0 {
 					p.selected = (p.selected - 1 + len(items)) % len(items)
+					p.scrollToSelected = true
 				}
 				return true
 			case ui.KeyEnter:
-				if len(items) > 0 && p.selected < len(items) {
-					chosen := items[p.selected]
-					p.open = false
-					chosen.run(c)
-				}
+				chooseSelected()
 				return true
 			}
 			return false
@@ -221,18 +462,19 @@ func (a *localTerm) paletteView(c *ui.Context) {
 		col.Children(func() {
 			input := ui.TextInput(c, &p.query).
 				Label(a.tr("快速启动器", "Command Palette")).
-				Placeholder(a.tr("搜索主机、目录、页签、SFTP 或快捷命令…", "Search hosts, directories, tabs, SFTP, or quick commands…")).
-				FillWidth().AutoFocus()
+				Placeholder(a.tr("搜索主机、目录、页签、分屏操作、Agent 或快捷命令…", "Search hosts, directories, tabs, pane actions, Agents, or snippets…")).
+				FillWidth().AutoFocus().OnSubmit(chooseSelected)
 			if p.focusInput {
 				input.Focus()
 				p.focusInput = false
 			}
 			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
-			ui.Scroll(c).Grow(1).MinHeight(0).MaxHeight(340).Children(func() {
+			ui.Scroll(c).Grow(1).MinHeight(0).MaxHeight(360).Children(func() {
 				if len(items) == 0 {
 					ui.Text(c, a.tr("没有匹配项", "No matching items")).TextColor(c.Theme().TextMuted).Margin(8)
 					return
 				}
+				theme := c.Theme()
 				for i, item := range items {
 					it := item
 					idx := i
@@ -245,19 +487,30 @@ func (a *localTerm) paletteView(c *ui.Context) {
 						it.run(c)
 					})
 					if selected {
-						row.Background(c.Theme().Selection)
+						row.Background(theme.Selection)
+						if p.scrollToSelected {
+							row.ScrollIntoView()
+							p.scrollToSelected = false
+						}
 					} else if row.Hovered() {
-						row.Background(c.Theme().SurfaceHover)
+						row.Background(theme.SurfaceHover)
 					}
 					row.Children(func() {
 						ui.Text(c, it.category).Width(42).Shrink(0).FontSize(interfaceTextSize(c, 11)).
-							TextColor(c.Theme().Accent).Bold()
-						ui.Text(c, it.title).SingleLine().FontSize(interfaceTextSize(c, 13)).
-							TextColor(c.Theme().Text)
+							TextColor(theme.Accent).Bold()
+						ui.Text(c, it.title).SingleLine().MinWidth(0).FontSize(interfaceTextSize(c, 13)).
+							TextColor(theme.Text)
 						ui.Spacer(c)
 						if it.subtitle != "" {
-							ui.Text(c, it.subtitle).SingleLine().FontSize(interfaceTextSize(c, 11)).
-								TextColor(c.Theme().TextMuted)
+							ui.Text(c, it.subtitle).SingleLine().Shrink(1).MinWidth(0).FontSize(interfaceTextSize(c, 11)).
+								TextColor(theme.TextMuted)
+						}
+						if it.shortcut != "" {
+							ui.Box(c).Padding(2, 6).Radius(4).Shrink(0).
+								Background(theme.Surface).Border(1, theme.Border).Children(func() {
+								ui.Text(c, it.shortcut).SingleLine().FontSize(interfaceTextSize(c, 10.5)).
+									TextColor(theme.TextMuted)
+							})
 						}
 					})
 				}
@@ -291,6 +544,21 @@ func (a *localTerm) recordRecentConnection(id string) {
 	}
 	next.RecentConnections = recent
 	a.saveAppStateAsync(nil, next)
+}
+
+func (a *localTerm) removeRecentConnection(c *ui.Context, id string) {
+	if id == "" {
+		return
+	}
+	next := a.settings.state.Clone()
+	filtered := slices.DeleteFunc(slices.Clone(next.RecentConnections), func(existing string) bool {
+		return existing == id
+	})
+	if slices.Equal(filtered, next.RecentConnections) {
+		return
+	}
+	next.RecentConnections = filtered
+	a.saveAppStateAsync(c, next)
 }
 
 func (a *localTerm) recentEntries() []store.Entry {

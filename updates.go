@@ -183,19 +183,61 @@ func (a *localTerm) installAppMenu() {
 }
 
 func (a *localTerm) buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
+	runUI := func(fn func()) {
+		if a.update != nil {
+			a.update(func() {
+				if !a.hasOpenModal() {
+					fn()
+				}
+			})
+			return
+		}
+		if !a.hasOpenModal() {
+			fn()
+		}
+	}
+
 	closeWindow := &mygo.MenuItem{Role: mygo.RoleClose}
-	viewItems := make([]*mygo.MenuItem, 0, len(workspaceViewModes)+10)
+	fileItems := []*mygo.MenuItem{
+		{
+			Label: a.tr("新建本地终端", "New Local Terminal"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.openDefaultTerminal(nil) }) },
+		},
+		{
+			Label: a.tr("本地文件管理", "Local File Manager"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.launchLocalFiles("", "") }) },
+		},
+		mygo.Separator(),
+		{
+			Label: a.tr("向右分屏", "Split Right"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.splitActiveTab(splitHorizontal) }) },
+		},
+		{
+			Label: a.tr("向下分屏", "Split Down"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.splitActiveTab(splitVertical) }) },
+		},
+		mygo.Separator(),
+		{
+			Label: a.tr("从 ~/.ssh/config 导入…", "Import from ~/.ssh/config…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(a.openSSHConfigImport) },
+		},
+		mygo.Separator(),
+		closeWindow,
+	}
+
+	viewItems := make([]*mygo.MenuItem, 0, len(workspaceViewModes)+12)
 	for _, mode := range workspaceViewModes {
+		targetMode := mode.id
 		viewItems = append(viewItems, &mygo.MenuItem{
-			ID: "view-mode-" + string(mode.id), Label: a.tr(mode.zh, mode.en), Type: mygo.MenuItemRadio,
-			Checked: a.currentViewMode() == mode.id,
+			ID: "view-mode-" + string(targetMode), Label: a.tr(mode.zh, mode.en), Type: mygo.MenuItemRadio,
+			Checked: a.currentViewMode() == targetMode,
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				change := func() {
 					if a.hasOpenModal() {
 						a.syncViewMenu()
 						return
 					}
-					a.setViewMode(mode.id)
+					a.setViewMode(targetMode)
 				}
 				if a.update != nil {
 					a.update(change)
@@ -207,20 +249,50 @@ func (a *localTerm) buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
 	}
 	viewItems = append(viewItems,
 		mygo.Separator(),
-		&mygo.MenuItem{Role: mygo.RoleReload},
-		&mygo.MenuItem{Role: mygo.RoleForceReload},
-		&mygo.MenuItem{Role: mygo.RoleToggleDevTools},
+		&mygo.MenuItem{
+			Label: a.tr("快速启动器…", "Command Palette…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(a.openCommandPalette) },
+		},
+		&mygo.MenuItem{
+			Label: a.tr("在终端中查找…", "Find in Terminal…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(a.openTerminalSearch) },
+		},
+		&mygo.MenuItem{
+			Label: a.tr("后台终端 (herdr-core)…", "Background Terminals (herdr-core)…"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(a.openHerdrModal) },
+		},
 		mygo.Separator(),
-		&mygo.MenuItem{Role: mygo.RoleResetZoom},
-		&mygo.MenuItem{Role: mygo.RoleZoomIn},
-		&mygo.MenuItem{Role: mygo.RoleZoomOut},
+		&mygo.MenuItem{
+			Label: a.tr("放大终端字号", "Zoom In Terminal"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.zoomActiveTerminal(1) }) },
+		},
+		&mygo.MenuItem{
+			Label: a.tr("缩小终端字号", "Zoom Out Terminal"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.zoomActiveTerminal(-1) }) },
+		},
+		&mygo.MenuItem{
+			Label: a.tr("实际终端字号", "Actual Terminal Size"),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(func() { a.zoomActiveTerminal(0) }) },
+		},
 		mygo.Separator(),
 		&mygo.MenuItem{Role: mygo.RoleToggleFullScreen},
 	)
+	if mygo.App.Name() == "Hostern Dev" {
+		viewItems = append(viewItems,
+			mygo.Separator(),
+			&mygo.MenuItem{Role: mygo.RoleToggleDevTools},
+		)
+	}
+	prefsItem := &mygo.MenuItem{
+		Label: a.tr("设置…", "Settings…"),
+		Click: func(_ *mygo.MenuItem, _ *mygo.Window) { runUI(a.openSettings) },
+	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Hostern", Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
 			updateItem,
+			mygo.Separator(),
+			prefsItem,
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
 			mygo.Separator(),
@@ -230,7 +302,7 @@ func (a *localTerm) buildAppMenu(updateItem *mygo.MenuItem) *mygo.Menu {
 			mygo.Separator(),
 			{Role: mygo.RoleQuit},
 		}},
-		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{closeWindow}},
+		{Role: mygo.RoleFileMenu, Submenu: fileItems},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleViewMenu, Submenu: viewItems},
 		{Role: mygo.RoleWindowMenu},

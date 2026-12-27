@@ -160,18 +160,7 @@ func (a *localTerm) newTerminalMenu(c *ui.Context, m *ui.Menu) {
 		}
 		resolved := a.probes.agentPaths[strings.TrimSpace(agent.Command)]
 		if m.Item(name).Disabled(resolved == "").Chosen() {
-			target := project
-			if target.Kind != store.Local {
-				dir, err := os.UserHomeDir()
-				if err != nil {
-					c.Toast(a.tr("无法获取用户主目录：", "Could not find your home directory: ") + a.formatError(err))
-					return
-				}
-				target = store.Entry{Kind: store.Local, Path: dir}
-			}
-			target.Name = name
-			target.StartupCommand = buildAgentStartupCommand(resolved, agent)
-			a.launch(target)
+			a.launchAgentInEntry(c, project, agent, resolved)
 		}
 	}
 	m.Separator()
@@ -182,6 +171,58 @@ func (a *localTerm) newTerminalMenu(c *ui.Context, m *ui.Menu) {
 	if a.settings.prefs.ViewMode == viewModeMinimal && m.Item(a.tr("设置…", "Settings…")).Chosen() {
 		a.openSettings()
 	}
+}
+
+func (a *localTerm) launchAgentInEntry(c *ui.Context, base store.Entry, agent store.AgentConfig, resolved string) {
+	if resolved == "" {
+		return
+	}
+	name := strings.TrimSpace(agent.Name)
+	if name == "" {
+		name = agent.Command
+	}
+	target := base
+	if target.Kind != store.Local {
+		dir, err := os.UserHomeDir()
+		if err != nil {
+			if c != nil {
+				c.Toast(a.tr("无法获取用户主目录：", "Could not find your home directory: ") + a.formatError(err))
+			}
+			return
+		}
+		target = store.Entry{Kind: store.Local, Path: dir}
+	}
+	target.Name = name
+	target.StartupCommand = buildAgentStartupCommand(resolved, agent)
+	a.launch(target)
+}
+
+func (a *localTerm) directoryAgentMenu(c *ui.Context, m *ui.Menu, dirEntry store.Entry) {
+	if dirEntry.Kind != store.Local {
+		return
+	}
+	a.ensureAgentProbes()
+	agents := a.effectiveAgents()
+	hasAny := false
+	for _, ag := range agents {
+		if a.probes.agentPaths[strings.TrimSpace(ag.Command)] != "" {
+			hasAny = true
+			break
+		}
+	}
+	m.Submenu(a.tr("在此目录启动 Agent", "Launch Agent Here"), func(sub *ui.Menu) {
+		for _, ag := range agents {
+			agent := ag
+			name := strings.TrimSpace(agent.Name)
+			if name == "" {
+				name = agent.Command
+			}
+			resolved := a.probes.agentPaths[strings.TrimSpace(agent.Command)]
+			if sub.Item(name).Disabled(resolved == "").Chosen() {
+				a.launchAgentInEntry(c, dirEntry, agent, resolved)
+			}
+		}
+	}).Disabled(!hasAny)
 }
 
 func (a *localTerm) connectionTreeMenu(m *ui.Menu, children map[string][]store.Entry, parent string) {

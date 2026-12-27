@@ -23,7 +23,7 @@ func (a *localTerm) settingsToolbar(c *ui.Context) {
 		Padding(0, bar.Right+8, 0, bar.Left+10).Background(theme.Background).DragWindow().Children(func() {
 		label := a.tr("返回", "Back")
 		button := ui.ButtonBase(c).Height(24).Padding(0, 9, 0, 6).Gap(4).
-			Background(ui.Transparent).FocusRing(false).Role(ui.RoleButton).Label(label).OnClick(a.closeSettings)
+			Background(ui.Transparent).FocusRing(false).Role(ui.RoleButton).Label(label).OnClick(a.requestCloseSettings)
 		button.Children(func() {
 			ui.Box(c).Size(16, 16).Shrink(0).Role(ui.RoleNone).Draw(func(p *ui.Painter, r ui.Rect) {
 				var chevron ui.Path
@@ -182,6 +182,7 @@ func (a *localTerm) openSettings() {
 	a.settings.draft.ViewMode = a.currentViewMode()
 	a.settings.search = ""
 	a.settings.err = ""
+	a.settings.confirmDiscard = false
 	a.settings.open, a.settings.tab, a.settings.recordingShortcut = true, settingsAppearanceTab, 0
 	a.ensureFontOptions()
 	a.ensureHerdrProbe()
@@ -301,16 +302,66 @@ func (a *localTerm) saveSettings() {
 	a.syncHerdrPolling()
 	a.closeSettings()
 	for _, s := range a.workspace.tabs {
-		for _, term := range s.allTerminals() {
-			a.applyTerminalPrefsTo(term, next)
+		if s.rootPane != nil {
+			for _, leaf := range s.rootPane.leaves() {
+				a.applyPaneTerminalPrefs(leaf, next)
+			}
+		} else if s.term != nil {
+			a.applyTerminalPrefsTo(s.term, next)
 		}
 	}
+}
+
+func (a *localTerm) settingsDirty() bool {
+	base := a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
+	base.ViewMode = a.currentViewMode()
+	draft := a.settings.draft.WithDefaults(defaultInterfaceSizeString())
+	if draft.ViewMode != base.ViewMode ||
+		draft.Appearance != base.Appearance ||
+		draft.ThemeStyle != base.ThemeStyle ||
+		draft.TerminalTheme != base.TerminalTheme ||
+		draft.UIFont != base.UIFont ||
+		draft.UIFontSize != base.UIFontSize ||
+		draft.UIBold != base.UIBold ||
+		draft.TerminalBold != base.TerminalBold ||
+		draft.Language != base.Language ||
+		draft.Font != base.Font ||
+		draft.Size != base.Size ||
+		draft.LineHeight != base.LineHeight ||
+		draft.Ligatures != base.Ligatures ||
+		draft.OptionAsAlt != base.OptionAsAlt ||
+		draft.CursorStyle != base.CursorStyle ||
+		draft.NoCursorBlink != base.NoCursorBlink ||
+		draft.Scrollback != base.Scrollback ||
+		draft.AutoTitle != base.AutoTitle ||
+		draft.ConfirmCloseActive != base.ConfirmCloseActive ||
+		draft.SkipStartupTerminal != base.SkipStartupTerminal ||
+		draft.RestoreWorkspace != base.RestoreWorkspace ||
+		draft.HerdrCore != base.HerdrCore ||
+		draft.HerdrNotify != base.HerdrNotify ||
+		draft.HerdrCorePath != base.HerdrCorePath ||
+		draft.Shortcuts != base.Shortcuts {
+		return true
+	}
+	if !slices.Equal(draft.Agents, base.Agents) || !slices.Equal(draft.QuickCommands, base.QuickCommands) {
+		return true
+	}
+	return false
+}
+
+func (a *localTerm) requestCloseSettings() {
+	if a.settingsDirty() {
+		a.settings.confirmDiscard = true
+		return
+	}
+	a.closeSettings()
 }
 
 func (a *localTerm) closeSettings() {
 	if a.win != nil && a.settings.draft.Appearance != store.NormalizeAppearance(a.settings.prefs.Appearance) {
 		mygo.Theme.SetSource(mygo.ThemeSource(store.NormalizeAppearance(a.settings.prefs.Appearance)))
 	}
+	a.settings.confirmDiscard = false
 	a.settings.open = false
 	a.workspace.focusTab = a.workspace.active != nil
 }
@@ -364,8 +415,8 @@ func settingsIcon(c *ui.Context, page int, color ui.Color) {
 }
 
 func (a *localTerm) settingsView(c *ui.Context) {
-	if a.settings.recordingShortcut == 0 && c.Shortcut(0, ui.KeyEscape) {
-		a.closeSettings()
+	if a.settings.recordingShortcut == 0 && !a.settings.confirmDiscard && c.Shortcut(0, ui.KeyEscape) {
+		a.requestCloseSettings()
 		return
 	}
 	pages := [...]struct {
@@ -375,7 +426,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 		settingsAppearanceTab: {
 			a.tr("外观", "Appearance"),
 			a.tr("自定义界面语言、启动行为、明暗模式与字体排版。", "Customize language, launch behavior, color mode, and typography."),
-			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 line height ligatures cursor blink scrollback option alt title confirm herdr herdr-core hc 后台 持久化 persistent background",
+			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 恢复 会话 line height ligatures cursor blink scrollback option alt title confirm restore session herdr herdr-core hc 后台 持久化 persistent background",
 			a.settingsAppearance,
 		},
 		settingsShortcutsTab: {
@@ -492,6 +543,12 @@ func (a *localTerm) settingsView(c *ui.Context) {
 			ui.Row(c).Height(54).Shrink(0).PaddingX(24).AlignItems(ui.Center).Gap(12).Background(theme.Background).Children(func() {
 				if a.settings.err != "" {
 					ui.Text(c, a.settings.err).FontSize(interfaceTextSize(c, 12)).TextColor(theme.Danger).Grow(1).MinWidth(0)
+				} else if a.settingsDirty() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).MinWidth(0).Children(func() {
+						ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(theme.Accent)
+						ui.Text(c, a.tr("有未保存的更改", "Unsaved changes")).
+							FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+					})
 				} else {
 					ui.Spacer(c)
 				}
@@ -500,6 +557,27 @@ func (a *localTerm) settingsView(c *ui.Context) {
 			})
 		})
 	})
+	if a.settings.confirmDiscard {
+		ui.Modal(c, &a.settings.confirmDiscard, func() {
+			ui.Column(c).Width(360).Gap(12).Children(func() {
+				ui.Text(c, a.tr("放弃未保存的更改？", "Discard unsaved changes?")).FontSize(interfaceTextSize(c, 17)).Bold()
+				ui.Text(c, a.tr("当前设置尚未保存，直接返回将丢失本次修改。", "Your changes have not been saved. Leaving now will discard them."))
+				ui.Row(c).Justify(ui.End).Gap(8).Margin(6, 0, 0).Children(func() {
+					ui.Button(c, a.tr("继续编辑", "Keep Editing")).AutoFocus().OnClick(func() {
+						a.settings.confirmDiscard = false
+					})
+					ui.Button(c, a.tr("放弃更改", "Discard")).TextColor(theme.Danger).OnClick(func() {
+						a.settings.confirmDiscard = false
+						a.closeSettings()
+					})
+					ui.PrimaryButton(c, a.tr("保存", "Save")).OnClick(func() {
+						a.settings.confirmDiscard = false
+						a.saveSettings()
+					})
+				})
+			})
+		})
+	}
 }
 
 func settingsSection(c *ui.Context, title string, body func()) {
@@ -688,6 +766,9 @@ func (a *localTerm) settingsAppearance(c *ui.Context) {
 			})
 			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Checkbox(c, &a.settings.draft.ConfirmCloseActive, a.tr("关闭运行中的会话前二次确认", "Confirm before closing active sessions"))
+			})
+			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Checkbox(c, &a.settings.draft.RestoreWorkspace, a.tr("启动时自动恢复上次打开的页签与分屏布局", "Restore previous tabs and split layout on launch"))
 			})
 			ui.Box(c).Height(1).FillWidth().Background(c.Theme().Border)
 			ui.Column(c).FillWidth().Padding(8, 0, 4).Gap(6).Children(func() {

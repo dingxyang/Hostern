@@ -65,6 +65,7 @@ type Preferences struct {
 	AutoTitle           bool              `json:"autoTitle,omitempty"`
 	ConfirmCloseActive  bool              `json:"confirmCloseActive,omitempty"`
 	SkipStartupTerminal bool              `json:"skipStartupTerminal,omitempty"`
+	RestoreWorkspace    bool              `json:"restoreWorkspace,omitempty"`
 	HerdrCore           bool              `json:"herdrCore,omitempty"`
 	HerdrNotify         bool              `json:"herdrNotify,omitempty"`
 	HerdrCorePath       string            `json:"herdrCorePath,omitempty"`
@@ -177,8 +178,31 @@ type WorkspaceTab struct {
 	Active      bool           `json:"active,omitempty"`
 	Root        *WorkspacePane `json:"root"`
 }
+type SavedPaneSnapshot struct {
+	Axis    string             `json:"axis,omitempty"`
+	Size    float32            `json:"size,omitempty"`
+	EntryID string             `json:"entryId,omitempty"`
+	Kind    EntryKind          `json:"kind,omitempty"`
+	Name    string             `json:"name,omitempty"`
+	Host    string             `json:"host,omitempty"`
+	Path    string             `json:"path,omitempty"`
+	First   *SavedPaneSnapshot `json:"first,omitempty"`
+	Second  *SavedPaneSnapshot `json:"second,omitempty"`
+}
+
+type SavedTabSnapshot struct {
+	Name        string             `json:"name"`
+	EntryID     string             `json:"entryId,omitempty"`
+	Pinned      bool               `json:"pinned,omitempty"`
+	ManualTitle bool               `json:"manualTitle,omitempty"`
+	Color       [4]byte            `json:"color,omitempty"`
+	Active      bool               `json:"active,omitempty"`
+	Root        *SavedPaneSnapshot `json:"root,omitempty"`
+}
+
 type AppState struct {
 	Workspace          []WorkspaceTab            `json:"workspace,omitempty"`
+	SavedSession       []SavedTabSnapshot        `json:"savedSession,omitempty"`
 	SelectedConnection string                    `json:"selectedConnection,omitempty"`
 	RecentConnections  []string                  `json:"recentConnections,omitempty"`
 	SFTPFavorites      map[string][]SFTPFavorite `json:"sftpFavorites,omitempty"`
@@ -190,6 +214,7 @@ type AppState struct {
 
 func (s AppState) Clone() AppState {
 	s.Workspace = slices.Clone(s.Workspace)
+	s.SavedSession = slices.Clone(s.SavedSession)
 	s.RecentConnections = slices.Clone(s.RecentConnections)
 	if s.SFTPFavorites != nil {
 		cloned := make(map[string][]SFTPFavorite, len(s.SFTPFavorites))

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dingxyang/localterm/internal/store"
@@ -18,6 +19,10 @@ func (a *localTerm) view(c *ui.Context) {
 		if a.settings.prefs.HerdrCore && len(a.settings.state.Workspace) > 0 {
 			a.workspace.restorePending = true
 			a.refreshHerdrState()
+		} else if a.settings.prefs.RestoreWorkspace && len(a.settings.state.SavedSession) > 0 {
+			if !a.restoreGeneralWorkspace() && !a.settings.prefs.SkipStartupTerminal {
+				a.openLocal(c)
+			}
 		} else if !a.settings.prefs.SkipStartupTerminal {
 			a.openLocal(c)
 		}
@@ -86,6 +91,15 @@ func (a *localTerm) view(c *ui.Context) {
 	if a.herdr.modalOpen {
 		a.herdrModalView(c)
 	}
+	if tm := a.modals.tunnelManager; tm != nil && tm.open {
+		a.tunnelManagerView(c, tm)
+	}
+	if qv := a.modals.quickCommandVars; qv != nil && qv.open {
+		a.quickCommandVarsView(c, qv)
+	}
+	if bp := a.modals.broadcastPicker; bp != nil && bp.open {
+		a.broadcastPickerView(c, bp)
+	}
 }
 
 func (a *localTerm) windowToolbar(c *ui.Context) {
@@ -103,7 +117,17 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 	}
 	ui.Row(c).Height(max(bar.Height, 32)).Shrink(0).AlignItems(ui.Center).
 		Padding(0, bar.Right+8, 0, bar.Left+leftPadding).Background(c.Theme().Background).DragWindow().Children(func() {
-		button := ui.ButtonBase(c).Size(controlWidth, 26).Shrink(0).Radius(5).Label(label).Tooltip(label).OnClick(a.toggleSidebar)
+		button := ui.ButtonBase(c).Size(controlWidth, 26).Shrink(0).Radius(5).Label(label).Tooltip(label).
+			OnClick(a.toggleSidebar).
+			ContextMenu(func(m *ui.Menu) {
+				current := a.currentViewMode()
+				for _, mode := range workspaceViewModes {
+					targetMode := mode.id
+					if m.Item(a.tr(mode.zh, mode.en)).Checked(current == targetMode).Chosen() {
+						a.setViewMode(targetMode)
+					}
+				}
+			})
 		if button.Hovered() {
 			button.Background(c.Theme().SurfaceHover)
 		}
@@ -118,8 +142,23 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 			ui.Box(c).Width(tabStart - controlsEnd).Shrink(0)
 		}
 		a.terminalTabs(c)
+		ui.Spacer(c)
+		if a.workspace.windowW >= 480 {
+			a.blockedAgentToolbarPill(c)
+		}
+		if a.workspace.windowW >= 520 {
+			paletteTip := a.tr("快速启动器 (⌘K)", "Command Palette (⌘K)")
+			pBtn := ui.ButtonBase(c.Key("toolbar-palette")).Height(24).PaddingX(7).Radius(5).Shrink(0).Center().
+				TabStop(false).Label(paletteTip).Tooltip(paletteTip).Background(ui.Transparent).
+				OnClick(a.openCommandPalette)
+			if pBtn.Hovered() {
+				pBtn.Background(c.Theme().SurfaceHover)
+			}
+			pBtn.Children(func() {
+				ui.Text(c, "⌘K").SingleLine().FontSize(interfaceTextSize(c, 11)).TextColor(c.Theme().TextMuted)
+			})
+		}
 		if a.workspace.sidebarHidden || a.settings.prefs.ViewMode == viewModeProjects || a.settings.prefs.ViewMode == viewModeMinimal {
-			ui.Spacer(c)
 			a.herdrStatusButton(c, true)
 		}
 	})
@@ -127,7 +166,8 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 
 func (a *localTerm) connections(c *ui.Context) {
 	disabled := a.tree.storeError != nil
-	ui.Column(c).Fill().Background(c.Theme().Background).ContextMenu(func(m *ui.Menu) {
+	theme := c.Theme()
+	ui.Column(c).Fill().Background(theme.Background).ContextMenu(func(m *ui.Menu) {
 		if m.Item(a.tr("打开本地终端", "Open local terminal")).Chosen() {
 			a.openLocal(c)
 		}
@@ -147,54 +187,138 @@ func (a *localTerm) connections(c *ui.Context) {
 			a.toggleSidebar()
 		}
 	}).Children(func() {
-		ui.Row(c).Height(44).Shrink(0).PaddingX(12).AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Row(c).Height(40).Shrink(0).Padding(6, 12, 2).AlignItems(ui.Center).Gap(6).Children(func() {
 			label := a.tr("搜索连接", "Search connections")
-			ui.TextInput(c, &a.tree.search).Label(label).Placeholder(label).
-				Grow(1).MinWidth(0).Disabled(disabled)
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				ui.TextInput(c, &a.tree.search).Label(label).Placeholder(label).
+					Padding(5, 22, 5, 24).FillWidth().MinWidth(0).Disabled(disabled).
+					DrawOver(func(p *ui.Painter, r ui.Rect) {
+						x, y := r.X+11, r.Y+r.H/2
+						var lens ui.Path
+						lens.Circle(x, y-1, 3.3).MoveTo(x+2.4, y+1.4).LineTo(x+4.8, y+3.8)
+						p.StrokePath(&lens, 1.25, theme.TextMuted)
+					})
+				if a.tree.search != "" && !disabled {
+					clearTip := a.tr("清除搜索", "Clear search")
+					cb := ui.ButtonBase(c.Key("clear-search")).Absolute().Right(3).Top(3).Bottom(3).Width(18).
+						Center().Radius(4).TabStop(false).Label(clearTip).Tooltip(clearTip).Background(ui.Transparent).
+						OnClick(func() { a.tree.search = "" })
+					if cb.Hovered() {
+						cb.Background(theme.SurfaceHover)
+					}
+					cb.Children(func() {
+						ui.Text(c, "×").FontSize(interfaceTextSize(c, 13)).TextColor(theme.TextMuted)
+					})
+				}
+			})
 			iconButton(c, "＋", a.tr("＋ 新建", "＋ New")).Disabled(disabled).OnClick(a.addEntry)
 		})
+		if !disabled {
+			allEntries := a.tree.entries()
+			var remoteCount, localCount int
+			for _, e := range allEntries {
+				switch e.Kind {
+				case store.Host:
+					remoteCount++
+				case store.Local:
+					localCount++
+				}
+			}
+			ui.Row(c).Height(30).Shrink(0).Padding(2, 12, 4).AlignItems(ui.Center).Gap(4).Children(func() {
+				for _, pill := range []struct {
+					kind  store.EntryKind
+					label string
+					count int
+				}{
+					{"", a.tr("全部", "All"), remoteCount + localCount},
+					{store.Host, a.tr("远程", "Remote"), remoteCount},
+					{store.Local, a.tr("本地", "Local"), localCount},
+				} {
+					targetKind := pill.kind
+					selected := a.tree.filter == targetKind
+					btn := ui.ButtonBase(c.Key("filter:" + string(targetKind))).
+						Height(22).PaddingX(8).Gap(4).Radius(5).Center().
+						Role(ui.RoleTab).Label(pill.label).Selected(selected).Background(ui.Transparent).
+						OnClick(func() { a.tree.filter = targetKind })
+					textColor := theme.TextMuted
+					if selected {
+						btn.Background(theme.Selection)
+						textColor = theme.Text
+					} else if btn.Hovered() {
+						btn.Background(theme.SurfaceHover)
+						textColor = theme.Text
+					}
+					btn.Children(func() {
+						t := ui.Text(c, pill.label).SingleLine().FontSize(interfaceTextSize(c, 11.5)).TextColor(textColor)
+						if selected {
+							t.Bold()
+						}
+						if pill.count > 0 {
+							ui.Text(c, strconv.Itoa(pill.count)).SingleLine().FontSize(interfaceTextSize(c, 10)).TextColor(theme.TextMuted)
+						}
+					})
+				}
+			})
+		}
 		if disabled {
 			ui.Text(c, a.tr("无法读取连接树", "Could not load connections")).Bold().Margin(16, 14, 0)
-			ui.Text(c, a.formatError(a.tree.storeError)).TextColor(c.Theme().Danger).Margin(6, 14, 14)
+			ui.Text(c, a.formatError(a.tree.storeError)).TextColor(theme.Danger).Margin(6, 14, 14)
 			ui.Spacer(c)
 		} else {
 			scroll := ui.Scroll(c).Grow(1).MinHeight(0).Padding(0, 10, 10)
 			var drop store.Drop
 			scroll.Children(func() {
+				entries := a.tree.entries()
 				searching := strings.TrimSpace(a.tree.search) != ""
-				if a.tree.sections[0] == nil || a.tree.projectionTree != a.tree.tree || a.tree.projectionSearch != a.tree.search {
-					a.tree.sections = splitConnectionTrees(a.filteredConnections())
-					a.tree.projectionTree, a.tree.projectionSearch = a.tree.tree, a.tree.search
-				}
-				sections := a.tree.sections
-				if searching && len(sections[0][""])+len(sections[1][""])+len(sections[2][""]) == 0 {
-					ui.Text(c, a.tr("没有匹配的连接", "No matching connections")).TextColor(c.Theme().TextMuted).Margin(6)
+				filtering := searching || a.tree.filter != ""
+				if len(entries) == 0 && !filtering {
+					ui.Column(c).FillWidth().Margin(10, 4).Padding(14, 12).Gap(8).Radius(8).
+						Background(theme.Surface).Border(1, theme.Border).Children(func() {
+						ui.Text(c, a.tr("尚未添加连接或目录", "No connections or directories yet")).
+							FontSize(interfaceTextSize(c, 12.5)).Bold()
+						ui.Text(c, a.tr("添加 SSH 主机、本地工作目录，或直接导入本机 SSH 配置。", "Add SSH hosts, local working directories, or import ~/.ssh/config.")).
+							FontSize(interfaceTextSize(c, 11.5)).TextColor(theme.TextMuted)
+						ui.Column(c).FillWidth().Gap(6).Margin(4, 0, 0).Children(func() {
+							ui.Button(c, a.tr("新建连接", "New connection")).FillWidth().
+								OnClick(func() { a.newEntry(store.Host, store.Entry{}, true) })
+							ui.Button(c, a.tr("新建本地工作目录", "New local directory")).FillWidth().
+								OnClick(func() { a.newEntry(store.Local, store.Entry{}, true) })
+							ui.Button(c, a.tr("从 ~/.ssh/config 导入…", "Import from ~/.ssh/config…")).FillWidth().
+								OnClick(a.openSSHConfigImport)
+						})
+					})
+					return
 				}
 
-				titles := [...]string{
-					a.tr("本地目录", "Local directories"),
-					a.tr("远程主机", "Remote hosts"),
-					a.tr("分组", "Groups"),
+				if a.tree.children == nil ||
+					a.tree.projectionTree != a.tree.tree ||
+					a.tree.projectionSearch != a.tree.search ||
+					a.tree.projectionFilter != a.tree.filter {
+					a.tree.children = buildConnectionChildren(a.filteredConnections())
+					a.tree.projectionTree = a.tree.tree
+					a.tree.projectionSearch = a.tree.search
+					a.tree.projectionFilter = a.tree.filter
 				}
-				for i, children := range sections {
-					if len(children[""]) == 0 {
-						continue
-					}
-					if i < len(a.tree.collapsedSections) && !searching {
-						if !connectionSectionToggle(c.Key(titles[i]), titles[i], &a.tree.collapsedSections[i]) {
-							continue
-						}
-					} else {
-						connectionSectionTitle(c.Key(titles[i]), titles[i])
-					}
-					tree := ui.TreeBase(c.Key(titles[i] + "-tree"))
-					tree.Root.Children(func() { a.treeItems(c, tree, children, "", &drop) })
-				}
-				if !searching {
+				children := a.tree.children
+
+				if !filtering {
 					a.recentConnectionRows(c.Key("recent"))
 				}
+				if len(children[""]) == 0 {
+					ui.Text(c, a.tr("没有匹配的连接", "No matching connections")).TextColor(theme.TextMuted).Margin(8, 6)
+					return
+				}
+				treeTitle := a.tr("连接", "Connections")
+				showTree := true
+				if !filtering {
+					showTree = connectionSectionToggle(c.Key("connections-section"), treeTitle, &a.tree.treeCollapsed)
+				}
+				if showTree {
+					tree := ui.TreeBase(c.Key("unified-tree"))
+					tree.Root.Children(func() { a.treeItems(c, tree, children, "", &drop) })
+				}
 			})
-			if !a.tree.savingEntries {
+			if !a.tree.savingEntries && a.tree.filter == "" && strings.TrimSpace(a.tree.search) == "" {
 				if source, ok := ui.Drop[connectionDrag](scroll); ok {
 					drop = store.Drop{Source: string(source), Position: store.MoveInside}
 				}
@@ -216,12 +340,12 @@ func (a *localTerm) connections(c *ui.Context) {
 					onClick = a.relaunchForUpdate
 				}
 				btn := ui.ButtonBase(c.Key("update-status")).Height(26).PaddingX(8).Radius(5).Center().
-					Label(label).Tooltip(tooltip).Background(c.Theme().Selection).OnClick(onClick)
+					Label(label).Tooltip(tooltip).Background(theme.Selection).OnClick(onClick)
 				if btn.Hovered() {
-					btn.Background(c.Theme().SurfaceHover)
+					btn.Background(theme.SurfaceHover)
 				}
 				btn.Children(func() {
-					ui.Text(c, "↑ "+label).SingleLine().FontSize(interfaceTextSize(c, 11)).Bold().TextColor(c.Theme().Accent)
+					ui.Text(c, "↑ "+label).SingleLine().FontSize(interfaceTextSize(c, 11)).Bold().TextColor(theme.Accent)
 				})
 			}
 			ui.Spacer(c)
@@ -297,14 +421,23 @@ func (a *localTerm) recentConnectionRows(c *ui.Context) {
 	theme := c.Theme()
 	nameSize := interfaceTextSize(c, 12)
 	for _, entry := range entries {
-		key := c.Key(entry.ID)
-		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
-			Padding(0, 8, 0, connectionItemIndent).Justify(ui.Start).AlignItems(ui.Center).
-			Radius(5).Background(ui.Transparent).Label(entry.Name).Tooltip(entry.Name)
-		if btn.Shortcut(0, ui.KeyEnter) {
-			a.launch(entry)
+		e := entry
+		key := c.Key(e.ID)
+		target := e.Path
+		if e.Kind == store.Host {
+			target = e.Host
 		}
-		pressKey := "recent:" + entry.ID
+		tip := e.Name
+		if target != "" {
+			tip += " · " + target
+		}
+		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
+			Padding(0, 8, 0, connectionItemIndent).Gap(6).Justify(ui.Start).AlignItems(ui.Center).
+			Radius(5).Background(ui.Transparent).Label(e.Name).Tooltip(tip)
+		if btn.Shortcut(0, ui.KeyEnter) {
+			a.launch(e)
+		}
+		pressKey := "recent:" + e.ID
 		if btn.DoubleClicked() {
 			a.tree.doublePress = pressKey
 		}
@@ -312,97 +445,81 @@ func (a *localTerm) recentConnectionRows(c *ui.Context) {
 		if a.tree.doublePress == pressKey && (clicked || !btn.Pressed()) {
 			a.tree.doublePress = ""
 			if clicked {
-				a.launch(entry)
+				a.launch(e)
 			}
 		}
 		if clicked {
-			a.selectConnection(c, entry.ID)
+			a.selectConnection(c, e.ID)
 		}
-		selected := entry.ID == a.tree.selected
+		selected := e.ID == a.tree.selected
 		btn.Selected(selected)
 		if selected {
 			btn.Background(theme.Selection).TextColor(theme.Text)
 		} else if btn.Hovered() {
 			btn.Background(theme.SurfaceHover)
 		}
+		btn.ContextMenu(func(m *ui.Menu) {
+			if m.Item(a.tr("打开终端", "Open terminal")).Chosen() {
+				a.launch(e)
+			}
+			if e.Kind == store.Host && m.Item(a.tr("打开 SFTP", "Open SFTP")).Chosen() {
+				a.launchSFTP(e)
+			}
+			if e.Kind == store.Local {
+				a.directoryAgentMenu(c, m, e)
+			}
+			m.Separator()
+			if m.Item(a.tr("编辑", "Edit")).Chosen() {
+				a.editEntry(e.ID)
+			}
+			if m.Item(a.tr("从最近记录移除", "Remove from Recent")).Chosen() {
+				a.removeRecentConnection(c, e.ID)
+			}
+		})
 		btn.Children(func() {
-			ui.Text(key, entry.Name).SingleLine().MinWidth(0).FontSize(nameSize)
+			iconColor := theme.TextMuted
+			if selected {
+				iconColor = theme.Text
+			}
+			connectionIcon(key, e.Kind, iconColor)
+			ui.Text(key, e.Name).SingleLine().MinWidth(0).FontSize(nameSize)
+			if e.Kind == store.Host && e.Host != "" && e.Host != e.Name {
+				ui.Text(key, e.Host).SingleLine().Shrink(1).MinWidth(0).
+					FontSize(interfaceTextSize(c, 10.5)).TextColor(theme.TextMuted)
+			}
+			if a.entryActiveSessionCount(e.ID) > 0 {
+				ui.Spacer(key)
+				ui.Box(key).Size(5, 5).Radius(2.5).Shrink(0).Background(theme.Success).Role(ui.RoleNone)
+			}
 		})
 	}
 }
 
-// splitConnectionTrees projects the saved tree into local, remote, and empty groups.
-func splitConnectionTrees(entries []store.Entry) [3]map[string][]store.Entry {
+func buildConnectionChildren(entries []store.Entry) map[string][]store.Entry {
 	children := make(map[string][]store.Entry)
 	for _, entry := range entries {
 		children[entry.Parent] = append(children[entry.Parent], entry)
 	}
-
-	const (
-		localSection = iota
-		remoteSection
-		emptySection
-	)
-	kinds := make(map[string]uint8, len(entries))
-	var collectKinds func(string) uint8
-	collectKinds = func(parent string) uint8 {
-		var mask uint8
-		for _, entry := range children[parent] {
-			switch entry.Kind {
-			case store.Local:
-				kinds[entry.ID] = 1<<localSection | collectKinds(entry.ID)
-			case store.Host:
-				kinds[entry.ID] = 1 << remoteSection
-			case store.Category:
-				kinds[entry.ID] = collectKinds(entry.ID)
-			}
-			mask |= kinds[entry.ID]
-		}
-		return mask
-	}
-	collectKinds("")
-
-	var sections [3]map[string][]store.Entry
-	for i := range sections {
-		sections[i] = make(map[string][]store.Entry)
-	}
-	var project func(string, int)
-	project = func(parent string, fallback int) {
-		for _, entry := range children[parent] {
-			mask := kinds[entry.ID]
-			if mask == 0 {
-				mask = 1 << fallback
-			}
-			first := -1
-			for i, section := range sections {
-				if mask&(1<<i) != 0 {
-					section[parent] = append(section[parent], entry)
-					if first == -1 {
-						first = i
-					}
-				}
-			}
-			if entry.Kind != store.Host {
-				project(entry.ID, first)
-			}
-		}
-	}
-	project("", emptySection)
-	return sections
+	return children
 }
 
 func (a *localTerm) filteredConnections() []store.Entry {
 	entries := a.tree.entries()
 	query := strings.ToLower(strings.TrimSpace(a.tree.search))
-	if query == "" {
+	filter := a.tree.filter
+	if query == "" && filter == "" {
 		return entries
 	}
 	included := make(map[string]bool)
 	for _, e := range entries {
-		if strings.Contains(strings.ToLower(e.Name+" "+e.Host+" "+e.Path), query) {
-			for id := e.ID; id != "" && !included[id]; id = a.tree.byID(id).Parent {
-				included[id] = true
-			}
+		if filter != "" && e.Kind != filter {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(e.Name+" "+e.Host+" "+e.User+" "+e.Path), query) {
+			continue
+		}
+		for id := e.ID; id != "" && !included[id]; id = a.tree.byID(id).Parent {
+			included[id] = true
 		}
 	}
 	var matches []store.Entry
@@ -447,7 +564,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 		var open *bool
 		if e.Kind == store.Category || len(children[e.ID]) > 0 {
 			open = a.expansion(e.ID)
-			if strings.TrimSpace(a.tree.search) != "" {
+			if strings.TrimSpace(a.tree.search) != "" || a.tree.filter != "" {
 				open = new(true)
 			}
 		}
@@ -484,6 +601,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 			a.selectConnection(c, e.ID)
 		}
 		selected := e.ID == a.tree.selected
+		activeCount := a.entryActiveSessionCount(e.ID)
 		row.Radius(5).Selected(selected).Label(e.Name).Children(func() {
 			iconColor := c.Theme().TextMuted
 			if selected {
@@ -491,6 +609,13 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 			}
 			connectionIcon(key, e.Kind, iconColor)
 			ui.Text(key, e.Name).SingleLine().MinWidth(0)
+			if e.Kind == store.Host && e.Host != "" && e.Host != e.Name {
+				ui.Text(key, e.Host).SingleLine().Shrink(1).MinWidth(0).
+					FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+			}
+			if activeCount > 0 {
+				ui.Box(key).Size(5, 5).Radius(2.5).Shrink(0).Background(theme.Success).Role(ui.RoleNone)
+			}
 			if open != nil && connectionChevron(key, *open).Clicked() {
 				*open = !*open
 			}
@@ -500,7 +625,7 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 		} else if row.Hovered() {
 			row.Background(theme.SurfaceHover)
 		}
-		if !a.tree.savingEntries {
+		if !a.tree.savingEntries && a.tree.filter == "" && strings.TrimSpace(a.tree.search) == "" {
 			row.Drag(connectionDrag(e.ID))
 			source, dropped := ui.Drop[connectionDrag](row)
 			if !dropped {
@@ -546,6 +671,9 @@ func (a *localTerm) treeItems(c *ui.Context, parts ui.TreeParts, children map[st
 				if e.Kind == store.Host && m.Item(a.tr("打开 SFTP", "Open SFTP")).Chosen() {
 					a.launchSFTP(e)
 				}
+				if e.Kind == store.Local {
+					a.directoryAgentMenu(c, m, e)
+				}
 				m.Separator()
 			}
 			if e.Kind == store.Local && m.Item(a.tr("添加子目录…", "Add subdirectory…")).Disabled(a.tree.savingEntries).Chosen() {
@@ -583,11 +711,18 @@ func connectionIcon(c *ui.Context, kind store.EntryKind, color ui.Color) {
 		x, y := r.X, r.Y
 		const stroke = 1.25
 		switch kind {
-		case store.Category, store.Local:
+		case store.Category:
 			var folder ui.Path
 			folder.MoveTo(x+1.5, y+13).LineTo(x+1.5, y+3).LineTo(x+6, y+3).
 				LineTo(x+8, y+5).LineTo(x+14.5, y+5).LineTo(x+14.5, y+13).Close()
 			p.StrokePath(&folder, stroke, color)
+		case store.Local:
+			// Terminal-directory icon: rounded terminal box with ">_" prompt mark inside.
+			p.Stroke(ui.Rect{X: x + 1.5, Y: y + 2.5, W: 13, H: 11}, color, 2, stroke)
+			var prompt ui.Path
+			prompt.MoveTo(x+4.2, y+6.2).LineTo(x+6.6, y+8.2).LineTo(x+4.2, y+10.2)
+			prompt.MoveTo(x+8.2, y+10.2).LineTo(x+11.5, y+10.2)
+			p.StrokePath(&prompt, 1.2, color)
 		case store.Host:
 			p.Stroke(ui.Rect{X: x + 2, Y: y + 2, W: 12, H: 5}, color, 1.5, stroke)
 			p.Stroke(ui.Rect{X: x + 2, Y: y + 9, W: 12, H: 5}, color, 1.5, stroke)
@@ -621,6 +756,7 @@ func (a *localTerm) moveConnection(c *ui.Context, drop store.Drop) {
 const terminalTabContentHeight = 31
 
 func (a *localTerm) terminalTabs(c *ui.Context) {
+	theme := c.Theme()
 	ui.Row(c).Height(terminalTabContentHeight).Shrink(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
 		ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Height(terminalTabContentHeight).AlignItems(ui.Center).Gap(3).Children(func() {
@@ -632,8 +768,25 @@ func (a *localTerm) terminalTabs(c *ui.Context) {
 				}
 			})
 		})
-		iconButton(c, "＋", a.tr("新建终端", "New terminal")).Shrink(0).
-			Menu(func(m *ui.Menu) { a.newTerminalMenu(c, m) })
+		ui.Row(c).Shrink(0).AlignItems(ui.Center).Gap(1).Children(func() {
+			iconButton(c, "＋", a.tr("新建终端", "New terminal")).Shrink(0).
+				OnClick(func() { a.openDefaultTerminal(c) }).
+				ContextMenu(func(m *ui.Menu) { a.newTerminalMenu(c, m) })
+			menuLabel := a.tr("新建终端菜单", "New terminal menu")
+			menuBtn := ui.ButtonBase(c.Key("new-terminal-menu")).Size(18, 24).Shrink(0).Radius(5).Center().
+				Label(menuLabel).Tooltip(menuLabel).Menu(func(m *ui.Menu) { a.newTerminalMenu(c, m) })
+			if menuBtn.Hovered() {
+				menuBtn.Background(theme.SurfaceHover)
+			}
+			menuBtn.Children(func() {
+				ui.Box(c).Size(10, 10).Role(ui.RoleNone).Draw(func(p *ui.Painter, r ui.Rect) {
+					x, y := r.X+r.W/2, r.Y+r.H/2
+					var chevron ui.Path
+					chevron.MoveTo(x-2.8, y-1.3).LineTo(x, y+1.6).LineTo(x+2.8, y-1.3)
+					p.StrokePath(&chevron, 1.35, theme.TextMuted)
+				})
+			})
+		})
 	})
 }
 
@@ -641,6 +794,7 @@ func (a *localTerm) terminals(c *ui.Context) {
 	ui.Column(c).Fill().Background(a.workspace.consoleTheme.Background).Children(func() {
 		ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Clip().Children(func() {
 			if a.workspace.active == nil {
+				a.emptyWorkspaceView(c)
 				return
 			}
 			current := a.workspace.active
@@ -656,9 +810,104 @@ func (a *localTerm) terminals(c *ui.Context) {
 				ui.Text(c, a.tr("正在启动终端…", "Starting terminal…")).TextColor(c.Theme().TextMuted).Margin(12)
 				return
 			}
+			a.renderBroadcastBanner(c.Key("broadcast-banner"))
 			a.renderTerminalSearch(c.Key(struct{ search *session }{current}), current)
-			ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
-				a.renderPaneNode(c.Key(struct{ pane *session }{current}), current, current.ensureRootPane())
+			root := current.ensureRootPane()
+			if current.zoomedPane != nil && (current.paneCount() <= 1 || !root.contains(current.zoomedPane)) {
+				current.zoomedPane = nil
+			}
+			if current.zoomedPane != nil {
+				theme := c.Theme()
+				ui.Row(c).Height(26).PaddingX(10).Gap(8).AlignItems(ui.Center).Shrink(0).
+					Background(theme.Selection).Children(func() {
+					ui.Text(c, a.tr("当前分屏已临时最大化", "Active pane maximized")).
+						FontSize(interfaceTextSize(c, 11)).Bold().TextColor(theme.Text).Grow(1).MinWidth(0)
+					restoreBtn := ui.ButtonBase(c.Key("unzoom-pane")).Height(20).PaddingX(8).Radius(4).Center().
+						Label(a.tr("还原分屏", "Restore Split")).Background(theme.Surface).Border(1, theme.Border).
+						OnClick(a.toggleZoomActivePane)
+					if restoreBtn.Hovered() {
+						restoreBtn.Background(theme.SurfaceHover)
+					}
+					restoreBtn.Children(func() {
+						ui.Text(c, a.tr("还原分屏 (⌘⇧↩)", "Restore (⌘⇧↩)")).
+							FontSize(interfaceTextSize(c, 11)).TextColor(theme.Text)
+					})
+				})
+				ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
+				ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
+					a.renderPaneNode(c.Key(struct{ zoom *session }{current}), current, current.zoomedPane)
+				})
+			} else {
+				ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
+					a.renderPaneNode(c.Key(struct{ pane *session }{current}), current, root)
+				})
+			}
+		})
+	})
+}
+
+func (a *localTerm) emptyWorkspaceView(c *ui.Context) {
+	theme := c.Theme()
+	newTermChord := a.settings.prefs.Shortcuts[0]
+	if !validShortcut(newTermChord) {
+		newTermChord = store.DefaultShortcutChords[0]
+	}
+	settingsChord := a.settings.prefs.Shortcuts[3]
+	if !validShortcut(settingsChord) {
+		settingsChord = store.DefaultShortcutChords[3]
+	}
+
+	openLabel := a.tr("打开本地终端", "Open Local Terminal")
+	subtitle := a.tr("从左侧连接树启动会话，或使用下方快捷入口。", "Launch a session from the sidebar, or use a quick action below.")
+	if a.settings.prefs.ViewMode == viewModeProjects {
+		if project := a.tree.byID(a.workspace.projectID); project.ID != "" {
+			if project.Kind == store.Host {
+				openLabel = a.tr("连接 SSH 终端", "Connect SSH Terminal")
+				subtitle = project.Host
+			} else if project.Kind == store.Local {
+				openLabel = a.tr("打开工作目录终端", "Open Project Terminal")
+				subtitle = filepath.Base(project.Path)
+			}
+		}
+	}
+
+	ui.Column(c).Fill().Center().Padding(24).Children(func() {
+		ui.Column(c).MaxWidth(420).AlignItems(ui.Center).Gap(14).Children(func() {
+			ui.Box(c).Size(42, 34).Radius(8).Border(1, theme.Border).Background(theme.Surface).Draw(func(p *ui.Painter, r ui.Rect) {
+				var prompt ui.Path
+				prompt.MoveTo(r.X+11, r.Y+11).LineTo(r.X+18, r.Y+17).LineTo(r.X+11, r.Y+23)
+				prompt.MoveTo(r.X+22, r.Y+23).LineTo(r.X+31, r.Y+23)
+				p.StrokePath(&prompt, 1.8, theme.TextMuted)
+			})
+			ui.Column(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, "Hostern").FontSize(interfaceTextSize(c, 16)).Bold().TextColor(theme.Text)
+				ui.Text(c, subtitle).FontSize(interfaceTextSize(c, 12)).TextColor(theme.TextMuted)
+			})
+			ui.Row(c).Wrap().Justify(ui.Center).Gap(8).Children(func() {
+				ui.PrimaryButton(c, openLabel).OnClick(func() { a.openDefaultTerminal(c) })
+				ui.Button(c, a.tr("快速启动器", "Command Palette")).OnClick(a.openCommandPalette)
+				if a.tree.storeError == nil {
+					ui.Button(c, a.tr("导入 SSH 配置…", "Import SSH Config…")).OnClick(a.openSSHConfigImport)
+				}
+			})
+			ui.Column(c).Width(240).Gap(5).Margin(2, 0, 0).Children(func() {
+				for _, hint := range []struct {
+					desc, key string
+				}{
+					{a.tr("新建默认终端", "New default terminal"), newTermChord},
+					{a.tr("快速启动器", "Command Palette"), "⌘K"},
+					{a.tr("向右 / 向下分屏", "Split right / down"), "⌘D / ⌘⇧D"},
+					{a.tr("偏好设置", "Preferences"), settingsChord},
+				} {
+					if hint.key == "—" {
+						continue
+					}
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Text(c, hint.desc).FontSize(interfaceTextSize(c, 11.5)).TextColor(theme.TextMuted)
+						ui.Spacer(c)
+						ui.Text(c, hint.key).FontSize(interfaceTextSize(c, 11)).TextColor(theme.TextMuted)
+					})
+				}
 			})
 		})
 	})
@@ -670,6 +919,14 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 	color := theme.TextMuted
 	row := ui.Row(c).Height(terminalTabContentHeight).MaxWidth(200).Shrink(0).AlignItems(ui.Center).Padding(0, 4, 0, 0).
 		ContextMenu(func(m *ui.Menu) { a.tabMenu(m, s) })
+	row.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerUp && ev.Button == 2 && !ev.Canceled && !s.pinned {
+			b := row.Bounds()
+			if ev.X >= 0 && ev.Y >= 0 && ev.X <= b.W && ev.Y <= b.H {
+				a.requestCloseTab(s)
+			}
+		}
+	})
 	if row.Hovered() || active {
 		color = theme.Text
 	}
@@ -684,10 +941,17 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 		}
 	})
 	row.Children(func() {
-		tab := ui.ButtonBase(c).MinWidth(0).Height(terminalTabContentHeight-2).Padding(0, 4, 0, 8).
+		rightPad := float32(4)
+		if s.pinned {
+			rightPad = 8
+		}
+		tab := ui.ButtonBase(c).MinWidth(0).Height(terminalTabContentHeight-2).Padding(0, rightPad, 0, 8).
 			AlignItems(ui.Center).Gap(5).Role(ui.RoleTab).Selected(active).Background(ui.Transparent).FocusRing(false).Label(s.name).Tooltip(s.name).
 			Drag(tabDrag{session: s}).
 			OnClick(func() { a.activate(s) })
+		if tab.DoubleClicked() {
+			a.openTabTitle(s)
+		}
 		tab.Children(func() {
 			if tab.FocusVisible() {
 				ui.Box(c).Absolute().Top(3).Bottom(3).Left(2).Right(1).Border(1, theme.Focus)
@@ -721,24 +985,26 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(dotColor)
 			}
 		})
-		closeButton := ui.ButtonBase(c).Size(22, 22).Shrink(0).Center().Background(ui.Transparent).FocusRing(false).
-			Label(a.tr("关闭 ", "Close ") + s.name).Tooltip(a.tr("关闭页签", "Close tab")).
-			OnClick(func() { a.requestCloseTab(s) })
-		closeColor := theme.TextMuted
-		if closeButton.Hovered() {
-			closeColor = theme.Text
-		}
-		closeButton.Children(func() {
-			if closeButton.FocusVisible() {
-				ui.Box(c).Absolute().Top(1).Bottom(1).Left(1).Right(1).Border(1, theme.Focus)
+		if !s.pinned {
+			closeButton := ui.ButtonBase(c).Size(22, 22).Shrink(0).Center().Background(ui.Transparent).FocusRing(false).
+				Label(a.tr("关闭 ", "Close ") + s.name).Tooltip(a.tr("关闭页签", "Close tab")).
+				OnClick(func() { a.requestCloseTab(s) })
+			closeColor := theme.TextMuted
+			if closeButton.Hovered() {
+				closeColor = theme.Text
 			}
-			ui.Box(c).Size(10, 10).Draw(func(p *ui.Painter, r ui.Rect) {
-				var cross ui.Path
-				cross.MoveTo(r.X+2, r.Y+2).LineTo(r.X+8, r.Y+8)
-				cross.MoveTo(r.X+8, r.Y+2).LineTo(r.X+2, r.Y+8)
-				p.StrokePath(&cross, 1.4, closeColor)
+			closeButton.Children(func() {
+				if closeButton.FocusVisible() {
+					ui.Box(c).Absolute().Top(1).Bottom(1).Left(1).Right(1).Border(1, theme.Focus)
+				}
+				ui.Box(c).Size(10, 10).Draw(func(p *ui.Painter, r ui.Rect) {
+					var cross ui.Path
+					cross.MoveTo(r.X+2, r.Y+2).LineTo(r.X+8, r.Y+8)
+					cross.MoveTo(r.X+8, r.Y+2).LineTo(r.X+2, r.Y+8)
+					p.StrokePath(&cross, 1.4, closeColor)
+				})
 			})
-		})
+		}
 	})
 	if dragged, dropped := ui.Drop[tabDrag](row); dropped && dragged.session != nil && dragged.session != s {
 		x, _, _ := row.PointerPosition()
@@ -804,8 +1070,21 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 	theme := c.Theme()
 	windowWidth, windowHeight := c.Size()
 	modalWidth, bodyHeight := entryModalSize(form.entry.Kind, windowWidth, windowHeight, theme.Space(20))
+	submit := func() {
+		if !form.picking && !a.tree.savingEntries {
+			a.saveEditor(form)
+		}
+	}
 	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(modalWidth).MinHeight(0).Shrink(1).Disabled(a.tree.savingEntries).Children(func() {
+		col := ui.Column(c).Width(modalWidth).MinHeight(0).Shrink(1).Disabled(a.tree.savingEntries)
+		col.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Super && ev.Key == ui.KeyEnter {
+				submit()
+				return true
+			}
+			return false
+		})
+		col.Children(func() {
 			title := a.tr("新建条目", "New connection")
 			switch {
 			case form.add && form.fixedKind:
@@ -824,7 +1103,7 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 						settingsSegmented(c, func() {
 							for _, kind := range []store.EntryKind{store.Category, store.Host, store.Local} {
 								settingsSegmentButton(c.Key(kind), a.kindLabel(kind), form.entry.Kind == kind, func() {
-									form.entry.Kind, form.error, form.focusName, form.page = kind, "", true, connectionGeneral
+									form.entry.Kind, form.error, form.testResult, form.focusName, form.page = kind, "", "", true, connectionGeneral
 									if kind == store.Host {
 										a.refreshSSHIdentities()
 									}
@@ -849,26 +1128,47 @@ func (a *localTerm) entryForm(c *ui.Context, form *editor) {
 
 			a.connectionEditorBody(c, form, bodyHeight)
 
-			if form.error != "" {
+			if form.error != "" || form.testResult != "" {
 				ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
 				ui.Row(c).FillWidth().Shrink(0).Padding(8, 2).Children(func() {
-					ui.Text(c, form.error).FontSize(interfaceTextSize(c, 12)).TextColor(theme.Danger).Grow(1).MinWidth(0)
+					msg := form.error
+					msgColor := theme.Danger
+					if msg == "" {
+						msg = form.testResult
+						if form.testSuccess {
+							msgColor = theme.Success
+						}
+					}
+					ui.Text(c, msg).FontSize(interfaceTextSize(c, 12)).TextColor(msgColor).Grow(1).MinWidth(0)
 				})
 			}
 
 			// Footer
 			ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
-			ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Padding(10, 0, 0).Shrink(0).Children(func() {
-				ui.Button(c, a.tr("取消", "Cancel")).Disabled(a.tree.savingEntries).OnClick(func() { form.open = false })
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Padding(10, 0, 0).Shrink(0).Children(func() {
+				if form.entry.Kind == store.Host {
+					testLabel := a.tr("测试连接", "Test Connection")
+					if form.testingConn {
+						testLabel = a.tr("正在测试…", "Testing…")
+					}
+					ui.Button(c, testLabel).Disabled(form.testingConn || a.tree.savingEntries).
+						OnClick(func() { a.testSSHConnection(form) })
+				}
+				ui.Spacer(c)
+				ui.Button(c, a.tr("取消", "Cancel")).Disabled(a.tree.savingEntries).OnClick(func() {
+					form.testSeq++
+					form.open = false
+				})
 				save := a.tr("保存", "Save")
 				if a.tree.savingEntries {
 					save = a.tr("正在保存…", "Saving…")
 				}
-				ui.PrimaryButton(c, save).Disabled(form.picking || a.tree.savingEntries).OnClick(func() { a.saveEditor(form) })
+				ui.PrimaryButton(c, save).Disabled(form.picking || a.tree.savingEntries).OnClick(submit)
 			})
 		})
 	})
 	if !open && !a.tree.savingEntries {
+		form.testSeq++
 		form.open = false
 	}
 }
@@ -912,6 +1212,7 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor, bodyHeight
 			ui.Column(c).FillWidth().Padding(8, 0).Gap(2).Children(func() {
 				for _, page := range pages {
 					selected := form.page == page.id
+					configured := form.pageConfigured(page.id)
 					tab := ui.ButtonBase(c.Key(page.id)).FillWidth().Height(34).Shrink(0).
 						PaddingX(10).Justify(ui.Start).AlignItems(ui.Center).Role(ui.RoleTab).
 						Label(page.label).Selected(selected).Background(ui.Transparent).FocusRingOffset(0).
@@ -928,6 +1229,10 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor, bodyHeight
 					}
 					tab.Children(func() {
 						ui.Text(c, page.label).SingleLine().FontSize(interfaceTextSize(c, 13)).TextColor(color)
+						if configured {
+							ui.Spacer(c)
+							ui.Box(c).Size(5, 5).Radius(2.5).Shrink(0).Background(theme.Accent).Role(ui.RoleNone)
+						}
 					})
 				}
 			})
@@ -951,12 +1256,7 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor, bodyHeight
 				case connectionAppearance:
 					a.connectionAppearanceFields(c, form)
 				case connectionTunnels:
-					formCard(c, "", func() {
-						label := a.tr("端口转发（每行一条）", "Port forwards (one per line)")
-						ui.Text(c, label).FontSize(interfaceTextSize(c, 12)).Bold()
-						ui.TextArea(c, &form.entry.PortForwards).Label(label).
-							Placeholder("-L 8080:127.0.0.1:80\n-D 1080").Height(160).FillWidth()
-					})
+					a.connectionTunnelsEditor(c, form)
 				case connectionProxy:
 					a.connectionProxyFields(c, form)
 				}
@@ -966,8 +1266,13 @@ func (a *localTerm) connectionEditorBody(c *ui.Context, form *editor, bodyHeight
 }
 
 func (a *localTerm) connectionGeneralFields(c *ui.Context, form *editor) {
+	submit := func() {
+		if !form.picking && !a.tree.savingEntries {
+			a.saveEditor(form)
+		}
+	}
 	formCard(c, "", func() {
-		name := formInput(c, a.tr("名称", "Name"), &form.entry.Name, a.tr("显示在连接树中", "Shown in the sidebar")).AutoFocus()
+		name := formInput(c, a.tr("名称", "Name"), &form.entry.Name, a.tr("显示在连接树中", "Shown in the sidebar")).AutoFocus().OnSubmit(submit)
 		if form.focusName {
 			name.Focus()
 			form.focusName = false
@@ -976,18 +1281,18 @@ func (a *localTerm) connectionGeneralFields(c *ui.Context, form *editor) {
 		case store.Host:
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					formInput(c, a.tr("SSH 别名或主机地址", "SSH alias or host"), &form.entry.Host, a.tr("例如 dev 或 server.example.com", "e.g. dev or server.example.com"))
+					formInput(c, a.tr("SSH 别名或主机地址", "SSH alias or host"), &form.entry.Host, a.tr("例如 dev 或 server.example.com", "e.g. dev or server.example.com")).OnSubmit(submit)
 				})
 				ui.Column(c).Width(96).Shrink(0).Children(func() {
-					formInput(c, a.tr("端口", "Port"), &form.entry.Port, "22")
+					formInput(c, a.tr("端口", "Port"), &form.entry.Port, "22").OnSubmit(submit)
 				})
 			})
-			formInput(c, a.tr("用户名（可选）", "Username (optional)"), &form.entry.User, a.tr("留空时使用 SSH 配置", "Uses SSH config if blank"))
+			formInput(c, a.tr("用户名（可选）", "Username (optional)"), &form.entry.User, a.tr("留空时使用 SSH 配置", "Uses SSH config if blank")).OnSubmit(submit)
 		case store.Local:
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				ui.Text(c, a.tr("工作目录", "Working directory")).FontSize(interfaceTextSize(c, 12)).Bold()
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c, &form.entry.Path).Label(a.tr("工作目录", "Working directory")).Placeholder("/Users/…").Grow(1).MinWidth(0)
+					ui.TextInput(c, &form.entry.Path).Label(a.tr("工作目录", "Working directory")).Placeholder("/Users/…").Grow(1).MinWidth(0).OnSubmit(submit)
 					browse := a.tr("选择…", "Browse…")
 					if form.picking {
 						browse = a.tr("正在打开…", "Opening…")

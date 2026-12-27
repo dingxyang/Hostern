@@ -7,11 +7,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/fstest"
 
 	"github.com/dingxyang/localterm/internal/sftpfs"
 	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/pkg/sftp"
 )
@@ -34,7 +36,7 @@ func TestNewTerminalMenuOpensLocalFileManager(t *testing.T) {
 	}
 	t.Cleanup(app.closeSessions)
 	view := ui.NewTester(app.view, 900, 530)
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("本地文件管理"); err != nil {
 		t.Fatal(err)
 	}
@@ -402,5 +404,272 @@ func TestFilePaneLargeDirectory(t *testing.T) {
 	view.Frame()
 	if _, ok := view.Find("file-2999"); !ok {
 		t.Fatal("filtered row not rendered")
+	}
+}
+
+func TestRemoteHostSplitSFTPMenus(t *testing.T) {
+	conn, peer := net.Pipe()
+	t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = term.Close() })
+	term.Feed([]byte("\x1b]7;file://prod/var/www/app\x07"))
+
+	host := store.Entry{ID: "host-1", Kind: store.Host, Name: "Prod", Host: "prod.example.com", User: "deploy"}
+	local := store.Entry{ID: "local-1", Kind: store.Local, Name: "LocalTab", Path: t.TempDir()}
+
+	var pending []func()
+	app := &localTerm{
+		update: func(fn func()) { pending = append(pending, fn) },
+	}
+	t.Cleanup(app.closeSessions)
+
+	master, releaseMaster, err := app.acquireMaster(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshLeaf := newLeafPane(host, term)
+	hostTab := &session{
+		master:        master,
+		releaseMaster: releaseMaster,
+		entryID:       host.ID,
+		name:          host.Name,
+		kind:          store.Host,
+		launchEntry:   host,
+		term:          term,
+		rootPane:      sshLeaf,
+		activePane:    sshLeaf,
+	}
+	localTab := &session{
+		entryID:     local.ID,
+		name:        local.Name,
+		kind:        store.Local,
+		launchEntry: local,
+	}
+	app.workspace = workspaceState{
+		tabs:          []*session{hostTab, localTab},
+		active:        hostTab,
+		sidebarHidden: true,
+	}
+
+	view := ui.NewTester(app.view, 960, 560)
+
+	// Local tab menu must not offer SFTP split items.
+	if err := view.RightClick("LocalTab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("向右分屏打开 SFTP"); err == nil {
+		t.Fatal("local tab unexpectedly offered SFTP split")
+	}
+
+	// SSH terminal right-click menu splits right with SFTP and inherits OSC 7 remote directory.
+	if err := view.RightClick("Terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("向右分屏打开 SFTP"); err != nil {
+		t.Fatalf("choose split right SFTP: %v (menu=%v)", err, view.Menu())
+	}
+	if hostTab.paneCount() != 2 || hostTab.rootPane.axis != splitHorizontal {
+		t.Fatalf("expected horizontal 2-pane split, got count=%d axis=%v", hostTab.paneCount(), hostTab.rootPane.axis)
+	}
+	sftpLeaf := hostTab.rootPane.second
+	if hostTab.rootPane.first != sshLeaf || sftpLeaf == nil || sftpLeaf.files == nil {
+		t.Fatalf("unexpected split children: first=%+v second=%+v", hostTab.rootPane.first, sftpLeaf)
+	}
+	if hostTab.activePane != sftpLeaf || hostTab.activeTerm() != nil {
+		t.Fatal("SFTP split pane should become active with nil activeTerm")
+	}
+	if sftpLeaf.files.socket != master.socket || master.refs != 2 {
+		t.Fatalf("SFTP split did not share SSH master lease: socket=%q want=%q refs=%d", sftpLeaf.files.socket, master.socket, master.refs)
+	}
+	if sftpLeaf.files.initialRemote != "/var/www/app" {
+		t.Fatalf("initialRemote = %q, want /var/www/app", sftpLeaf.files.initialRemote)
+	}
+	firstFiles := sftpLeaf.files
+
+	// Cmd+W closes only the active SFTP split pane and releases its master lease.
+	view.Key(ui.Super, ui.KeyW)
+	if hostTab.paneCount() != 1 || hostTab.activePane != sshLeaf || hostTab.activeTerm() != term {
+		t.Fatal("Cmd+W did not collapse back to the SSH terminal pane")
+	}
+	if firstFiles.ctx.Err() != context.Canceled || master.refs != 1 {
+		t.Fatalf("closing SFTP pane did not cancel context or release lease: err=%v refs=%d", firstFiles.ctx.Err(), master.refs)
+	}
+
+	// Tab header menu in English splits down with SFTP (even when another tab was active).
+	app.activate(localTab)
+	app.settings.prefs.Language = "en"
+	view.Frame()
+	if err := view.RightClick("Prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("Split Down with SFTP"); err != nil {
+		t.Fatalf("choose Split Down with SFTP: %v (menu=%v)", err, view.Menu())
+	}
+	if app.workspace.active != hostTab || hostTab.paneCount() != 2 || hostTab.rootPane.axis != splitVertical {
+		t.Fatalf("expected active vertical 2-pane split on hostTab, got active=%v count=%d axis=%v", app.workspace.active, hostTab.paneCount(), hostTab.rootPane.axis)
+	}
+	if hostTab.rootPane.second == nil || hostTab.rootPane.second.files == nil || master.refs != 2 {
+		t.Fatalf("vertical SFTP split pane not mounted cleanly: refs=%d", master.refs)
+	}
+}
+
+func TestSplitSFTPResponsiveLayoutAndInteractions(t *testing.T) {
+	conn, peer := net.Pipe()
+	t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = term.Close() })
+
+	localDir, remoteDir, f := newTestSFTPSession(t)
+	if err := os.WriteFile(filepath.Join(localDir, "local-note.txt"), []byte("hello remote"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remoteDir, "remote-doc.txt"), []byte("hello preview"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for pane, location := range map[*filePane]sftpfs.Location{
+		&f.local:  {Dir: localDir},
+		&f.remote: {Dir: remoteDir, Client: f.client},
+	} {
+		dir, items, rerr := location.ReadDir(".")
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		pane.Show(dir, items)
+	}
+
+	host := store.Entry{ID: "host-split", Kind: store.Host, Name: "Staging", Host: "staging.example.com"}
+	f.entryID = host.ID
+	f.launchEntry = host
+	sshLeaf := newLeafPane(host, term)
+	sftpLeaf := newFileLeafPane(host, f)
+	sftpLeaf.lastBounds = ui.Rect{W: 448, H: 520}
+	root := &paneNode{
+		id:     "split-right",
+		axis:   splitHorizontal,
+		size:   412,
+		first:  sshLeaf,
+		second: sftpLeaf,
+	}
+	tab := &session{
+		entryID:     host.ID,
+		name:        host.Name,
+		kind:        store.Host,
+		launchEntry: host,
+		rootPane:    root,
+		activePane:  sftpLeaf,
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	app := &localTerm{
+		workspace: workspaceState{tabs: []*session{tab}, active: tab, sidebarHidden: true},
+		settings:  settingsState{statePath: statePath},
+	}
+	t.Cleanup(app.closeSessions)
+
+	view := ui.NewTester(app.view, 860, 560)
+	view.Frame()
+
+	termInfo, ok := view.Access("Terminal")
+	if !ok {
+		t.Fatal("SSH terminal pane not rendered")
+	}
+	localRect, localOK := view.Find("local-note.txt")
+	remoteRect, remoteOK := view.Find("remote-doc.txt")
+	if !localOK || !remoteOK || !(termInfo.Bounds.X < localRect.X && localRect.X < remoteRect.X) {
+		t.Fatalf("expected SSH terminal left of Local and Remote SFTP panes: term=%+v local=%+v remote=%+v", termInfo.Bounds, localRect, remoteRect)
+	}
+
+	// Narrow dual-pane (~223px per panel) keeps Name + Size and hides Modified + Mode.
+	if !view.HasText("大小") || view.HasText("修改时间") || view.HasText("权限") {
+		t.Fatalf("expected narrow dual-pane to show Size and hide Modified/Mode; texts=%v", view.Texts())
+	}
+
+	// Collapse local pane -> Local and Upload disappear, Remote widens (~448px) so Modified and Mode appear immediately.
+	click(t, view, "隐藏本地栏")
+	if !f.localCollapsed || slices.Contains(view.Texts(), "本地") || view.HasText("local-note.txt") || view.HasText("上传 →") || !view.HasText("← 下载") {
+		t.Fatalf("collapsing local pane did not hide local controls cleanly; texts=%v", view.Texts())
+	}
+	if !view.HasText("修改时间") || !view.HasText("权限") {
+		t.Fatalf("widened remote pane did not restore Modified and Mode columns; texts=%v", view.Texts())
+	}
+
+	// Expand local pane back -> dual-pane returns and re-simplifies secondary columns.
+	click(t, view, "显示本地栏")
+	if f.localCollapsed || !view.HasText("本地") || !view.HasText("上传 →") {
+		t.Fatal("expanding local pane did not restore local controls")
+	}
+	if view.HasText("修改时间") || view.HasText("权限") {
+		t.Fatal("re-expanded narrow dual-pane should hide Modified and Mode")
+	}
+
+	// Upload, favorites, and read-only preview all work from a split SFTP pane.
+	if err := view.RightClick("local-note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("上传"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(remoteDir, "local-note.txt")); err != nil || string(got) != "hello remote" {
+		t.Fatalf("uploaded file = %q, err = %v", got, err)
+	}
+
+	click(t, view, "远程 · 收藏路径")
+	if err := view.ChooseMenuItem("收藏当前目录"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.settings.state.SFTPFavorites[host.ID]) != 1 {
+		t.Fatalf("split SFTP favorite did not record under host ID: %+v", app.settings.state.SFTPFavorites)
+	}
+
+	if err := view.RightClick("remote-doc.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("只读预览"); err != nil {
+		t.Fatal(err)
+	}
+	if len(app.workspace.tabs) != 2 || app.workspace.active.preview == nil {
+		t.Fatal("preview tab did not open from split SFTP")
+	}
+	click(t, view, "返回文件列表")
+	if app.workspace.active != tab {
+		t.Fatal("Back to Files did not return to the split tab")
+	}
+
+	// File action modal inside split SFTP must block shortcuts like Cmd+W.
+	if err := view.RightClick("remote-doc.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.ChooseMenuItem("新建文件夹…"); err != nil {
+		t.Fatal(err)
+	}
+	view.Key(ui.Super, ui.KeyW)
+	if tab.paneCount() != 2 || f.form == nil || !f.form.open {
+		t.Fatal("Cmd+W fired while split SFTP modal form was open")
+	}
+	click(t, view, "取消")
+
+	// Bottom split (splitVertical) gives full width to dual-pane, showing all 4 columns.
+	root.axis = splitVertical
+	root.size = 240
+	view.Frame()
+	view.Frame()
+	termInfo, _ = view.Access("Terminal")
+	remoteRect, _ = view.Find("remote-doc.txt")
+	if !(termInfo.Bounds.Y < remoteRect.Y) {
+		t.Fatalf("expected SSH terminal above SFTP in bottom split: term=%+v remote=%+v", termInfo.Bounds, remoteRect)
+	}
+	if !view.HasText("修改时间") || !view.HasText("权限") {
+		t.Fatal("full-width bottom split should display all columns")
+	}
+
+	// Header close button closes only the SFTP split pane and restores the SSH terminal pane.
+	click(t, view, "关闭当前分屏")
+	if app.workspace.active != tab || tab.paneCount() != 1 || tab.activePane != sshLeaf || f.ctx.Err() != context.Canceled {
+		t.Fatalf("close pane button did not cleanly close SFTP split: panes=%d active=%+v ctxErr=%v", tab.paneCount(), tab.activePane, f.ctx.Err())
 	}
 }

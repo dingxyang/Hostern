@@ -14,6 +14,7 @@ import (
 	"github.com/dingxyang/localterm/internal/sftpfs"
 	"github.com/dingxyang/localterm/internal/sshconfig"
 	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo/ui"
 	"github.com/pkg/sftp"
 )
@@ -21,7 +22,11 @@ import (
 type fileSession struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
+	releaseMaster  func()
+	entryID        string
+	launchEntry    store.Entry
 	localOnly      bool
+	localCollapsed bool
 	socket         string
 	initialRemote  string
 	local          filePane
@@ -38,11 +43,65 @@ type fileSession struct {
 	transferTotal  int64
 	transferRate   float64
 	transferStart  time.Time
+	liveEditDirs   []string
+}
+
+func (f *fileSession) close() {
+	if f == nil {
+		return
+	}
+	if f.cancel != nil {
+		f.cancel()
+	}
+	for _, dir := range f.liveEditDirs {
+		_ = os.RemoveAll(dir)
+	}
+	f.liveEditDirs = nil
+	if f.releaseMaster != nil {
+		f.releaseMaster()
+		f.releaseMaster = nil
+	}
 }
 
 type filePane struct {
 	sftpfs.Pane
-	list ui.ListState
+	list        ui.ListState
+	history     []string
+	historyIdx  int
+	lastCrumb   string
+	editingPath bool
+	focusPath   bool
+	filterOpen  bool
+	focusFilter bool
+}
+
+func (p *filePane) recordHistory(dir string) {
+	if dir == "" {
+		return
+	}
+	if len(p.history) == 0 {
+		p.history = []string{dir}
+		p.historyIdx = 0
+		return
+	}
+	if p.historyIdx >= 0 && p.historyIdx < len(p.history) && p.history[p.historyIdx] == dir {
+		return
+	}
+	next := append([]string(nil), p.history[:min(len(p.history), p.historyIdx+1)]...)
+	next = append(next, dir)
+	if len(next) > 50 {
+		next = next[len(next)-50:]
+	}
+	p.history = next
+	p.historyIdx = len(next) - 1
+}
+
+func (p *filePane) canGoBack() bool {
+	return p.historyIdx > 0 && p.historyIdx < len(p.history)
+}
+
+func (p *filePane) canGoForward() bool {
+	return len(p.history) > 0 && p.historyIdx+1 < len(p.history)
 }
 
 func (a *localTerm) launchLocalFiles(dir, entryID string) {
@@ -79,7 +138,7 @@ func (a *localTerm) launchSFTPAt(e store.Entry, remoteDir string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &fileSession{ctx: ctx, cancel: cancel, initialRemote: remoteDir}
+	f := &fileSession{ctx: ctx, cancel: cancel, entryID: e.ID, launchEntry: e, initialRemote: remoteDir}
 	a.launchSession(e, f)
 }
 
@@ -104,7 +163,13 @@ func (a *localTerm) fileLaunchError(err error) {
 }
 
 func (a *localTerm) connectFiles(s *session, host string) {
-	f, term := s.files, s.term
+	a.connectFileSession(s, s.files, s.term, host)
+}
+
+func (a *localTerm) connectFileSession(s *session, f *fileSession, authTerm *terminal.Terminal, host string) {
+	if f == nil {
+		return
+	}
 	a.runTask(func() func() {
 		home, err := os.UserHomeDir()
 		var items []os.FileInfo
@@ -116,14 +181,19 @@ func (a *localTerm) connectFiles(s *session, host string) {
 				return
 			}
 			f.local.Show(home, items)
+			f.local.recordHistory(home)
 			if err != nil {
 				f.status = a.formatError(err)
 			}
 		}
 	})
+	var masterDone <-chan struct{}
+	if authTerm != nil {
+		masterDone = authTerm.Done()
+	}
 	// The PTY starts SSH when first rendered. Wait independently of the UI thread.
 	go func() {
-		client, err := dialFiles(f.ctx, f.socket, host, term.Done())
+		client, err := dialFiles(f.ctx, f.socket, host, masterDone)
 		var dir string
 		var items []os.FileInfo
 		var usedFallback bool
@@ -143,6 +213,7 @@ func (a *localTerm) connectFiles(s *session, host string) {
 			}
 			f.client, f.connectErr = client, err
 			f.remote.Show(dir, items)
+			f.remote.recordHistory(dir)
 			if usedFallback && err == nil {
 				f.status = a.tr("无法打开终端当前目录，已显示远程主目录。", "Could not open the terminal's current directory. Showing the remote home directory.")
 			}

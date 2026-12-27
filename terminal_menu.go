@@ -54,6 +54,33 @@ func (a *localTerm) tabMenu(m *ui.Menu, s *session) {
 			a.splitActiveTab(splitVertical)
 			return
 		}
+		if len(a.allLiveTerminalPanes()) >= 2 {
+			bLabel := a.tr("多终端广播输入…", "Broadcast Input…")
+			if a.activeBroadcastCount() >= 2 {
+				bLabel = a.tr("停止广播输入", "Stop Broadcast Input")
+			}
+			if m.Item(bLabel).Shortcut(ui.Super|ui.Shift, ui.KeyI).Chosen() {
+				a.activate(s)
+				a.toggleTabBroadcast(s)
+				return
+			}
+		}
+		if _, ok := a.sessionHostEntry(s, s.activePane); ok {
+			if m.Item(a.tr("向右分屏打开 SFTP", "Split Right with SFTP")).Chosen() {
+				a.activate(s)
+				a.splitTabWithSFTP(s, splitHorizontal)
+				return
+			}
+			if m.Item(a.tr("向下分屏打开 SFTP", "Split Down with SFTP")).Chosen() {
+				a.activate(s)
+				a.splitTabWithSFTP(s, splitVertical)
+				return
+			}
+			if a.canManageSessionTunnels(s) && m.Item(a.tr("管理 SSH 隧道…", "Manage SSH Tunnels…")).Chosen() {
+				a.openTunnelManager(s)
+				return
+			}
+		}
 	}
 	m.Separator()
 	if a.closeSideMenuItem(m, a.tr("关闭左侧页签", "Close Tabs to the Left"), s, a.workspace.tabs[:index]) ||
@@ -212,25 +239,19 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 		return
 	}
 	a.quickCommandsMenu(c, m, s, selection)
-	if s.kind == store.Host && term != nil {
+	hostEntry, isHost := a.sessionHostEntry(s, s.activePaneNode())
+	if isHost && term != nil {
 		dir := term.Dir()
 		if m.Item(a.tr("在 SFTP 中打开当前目录", "Open Current Directory in SFTP")).Disabled(!validRemoteDirectory(dir)).Chosen() {
-			entry := s.activePaneNode().launchEntry
-			if entry.Kind != store.Host {
-				entry = s.launchEntry
-			}
-			a.launchSFTPAt(entry, dir)
+			a.launchSFTPAt(hostEntry, dir)
 			return
 		}
 	}
-	if s.kind == store.Host && m.Item(a.tr("打开此主机的 SFTP", "Open SFTP for This Host")).Chosen() {
-		e := a.tree.byID(s.entryID)
-		if e.Kind != store.Host {
-			e = s.launchEntry
-		}
-		if e.Kind == store.Host {
-			a.launchSFTP(e)
-		}
+	if isHost && m.Item(a.tr("打开此主机的 SFTP", "Open SFTP for This Host")).Chosen() {
+		a.launchSFTP(hostEntry)
+	}
+	if isHost && a.canManageSessionTunnels(s) && m.Item(a.tr("管理 SSH 隧道…", "Manage SSH Tunnels…")).Chosen() {
+		a.openTunnelManager(s)
 	}
 	if s.kind == store.Local {
 		dir := a.localTerminalDir(s)
@@ -259,12 +280,43 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 			c.Services().WriteClipboard(output)
 		}
 	}
+	if term != nil {
+		logLabel := a.tr("录制终端输出到文件…", "Record Output to File…")
+		if currentLog := term.LogPath(); currentLog != "" {
+			logLabel = a.tr("停止日志录制（", "Stop Recording (") + filepath.Base(currentLog) + a.tr("）", ")")
+		}
+		if m.Item(logLabel).Chosen() {
+			a.toggleSessionLogging(s, s.activePaneNode())
+		}
+	}
+	if len(a.allLiveTerminalPanes()) >= 2 {
+		if a.activeBroadcastCount() >= 2 {
+			if m.Item(a.tr("停止广播输入", "Stop Broadcast Input")).Shortcut(ui.Super|ui.Shift, ui.KeyI).Chosen() {
+				a.stopBroadcast()
+			}
+		} else if s.paneCount() > 1 {
+			if m.Item(a.tr("向当前页签全部分屏广播", "Broadcast to All Panes in Tab")).Shortcut(ui.Super|ui.Shift, ui.KeyI).Chosen() {
+				a.toggleTabBroadcast(s)
+			}
+		}
+		if m.Item(a.tr("选择广播目标终端…", "Select Broadcast Targets…")).Chosen() {
+			a.openBroadcastPicker()
+		}
+	}
 	m.Separator()
 	if m.Item(a.tr("向右分屏", "Split Right")).Shortcut(ui.Super, ui.KeyD).Chosen() {
 		a.splitActiveTab(splitHorizontal)
 	}
 	if m.Item(a.tr("向下分屏", "Split Down")).Shortcut(ui.Super|ui.Shift, ui.KeyD).Chosen() {
 		a.splitActiveTab(splitVertical)
+	}
+	if isHost {
+		if m.Item(a.tr("向右分屏打开 SFTP", "Split Right with SFTP")).Chosen() {
+			a.splitTabWithSFTP(s, splitHorizontal)
+		}
+		if m.Item(a.tr("向下分屏打开 SFTP", "Split Down with SFTP")).Chosen() {
+			a.splitTabWithSFTP(s, splitVertical)
+		}
 	}
 	if m.Item(a.tr("复制页签", "Duplicate Tab")).Chosen() {
 		a.duplicateTab(s)
@@ -274,6 +326,13 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 		a.openTabTitle(s)
 	}
 	if s.paneCount() > 1 {
+		zoomLabel := a.tr("最大化当前分屏", "Maximize Active Pane")
+		if s.zoomedPane != nil {
+			zoomLabel = a.tr("还原分屏布局", "Restore Split Layout")
+		}
+		if m.Item(zoomLabel).Shortcut(ui.Super|ui.Shift, ui.KeyEnter).Chosen() {
+			a.toggleZoomActivePane()
+		}
 		if m.Item(a.tr("关闭当前分屏", "Close Active Pane")).Chosen() {
 			a.closePaneNode(s, s.activePaneNode())
 		}
@@ -286,17 +345,21 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 func (a *localTerm) tabTitleView(c *ui.Context, form *tabTitleForm) {
 	c = c.Key(form)
 	title := a.tr("重命名页签", "Rename Tab")
+	submit := func() {
+		if trimmed := strings.TrimSpace(form.title); trimmed != "" {
+			form.session.name = trimmed
+			form.session.manualTitle = true
+			form.open = false
+		}
+	}
 	ui.Modal(c, &form.open, func() {
 		ui.Column(c).Width(340).Gap(12).Children(func() {
 			ui.Text(c, title).FontSize(interfaceTextSize(c, 20)).Bold()
-			formInput(c, a.tr("页签标题", "Tab title"), &form.title, a.tr("输入新标题", "Enter a new title")).AutoFocus()
+			formInput(c, a.tr("页签标题", "Tab title"), &form.title, a.tr("输入新标题", "Enter a new title")).
+				AutoFocus().OnSubmit(submit)
 			ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 				ui.Button(c, a.tr("取消", "Cancel")).OnClick(func() { form.open = false })
-				ui.PrimaryButton(c, a.tr("保存", "Save")).Disabled(strings.TrimSpace(form.title) == "").OnClick(func() {
-					form.session.name = strings.TrimSpace(form.title)
-					form.session.manualTitle = true
-					form.open = false
-				})
+				ui.PrimaryButton(c, a.tr("保存", "Save")).Disabled(strings.TrimSpace(form.title) == "").OnClick(submit)
 			})
 		})
 	})

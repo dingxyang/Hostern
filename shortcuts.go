@@ -95,10 +95,13 @@ func (a *localTerm) hasOpenModal() bool {
 		a.modals.editor != nil && a.modals.editor.open ||
 		a.modals.tabTitle != nil && a.modals.tabTitle.open ||
 		a.modals.tabColorPicker != nil && a.modals.tabColorPicker.open ||
-		a.modals.quickCommandForm != nil && a.modals.quickCommandForm.open {
+		a.modals.quickCommandForm != nil && a.modals.quickCommandForm.open ||
+		a.modals.tunnelManager != nil && a.modals.tunnelManager.open ||
+		a.modals.quickCommandVars != nil && a.modals.quickCommandVars.open ||
+		a.modals.broadcastPicker != nil && a.modals.broadcastPicker.open {
 		return true
 	}
-	if s := a.workspace.active; s != nil && s.files != nil && s.files.form != nil && s.files.form.open {
+	if s := a.workspace.active; s != nil && s.hasOpenFileForm() {
 		return true
 	}
 	return false
@@ -154,6 +157,50 @@ func (a *localTerm) handleShortcuts(c *ui.Context) {
 		a.cycleVisibleTab(1)
 		return
 	}
+	if c.Shortcut(ui.Super, ui.KeyBracketLeft) {
+		a.cycleActivePane(-1)
+		return
+	}
+	if c.Shortcut(ui.Super, ui.KeyBracketRight) {
+		a.cycleActivePane(1)
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Alt, ui.KeyLeft) {
+		a.focusAdjacentPane(-1, 0)
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Alt, ui.KeyRight) {
+		a.focusAdjacentPane(1, 0)
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Alt, ui.KeyUp) {
+		a.focusAdjacentPane(0, -1)
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Alt, ui.KeyDown) {
+		a.focusAdjacentPane(0, 1)
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Shift, ui.KeyEnter) {
+		a.toggleZoomActivePane()
+		return
+	}
+	if c.Shortcut(ui.Super|ui.Shift, ui.KeyI) {
+		a.toggleTabBroadcast(a.workspace.active)
+		return
+	}
+	if c.Shortcut(ui.Super, ui.KeyEqual) || c.Shortcut(ui.Super|ui.Shift, ui.KeyEqual) {
+		a.zoomActiveTerminal(1)
+		return
+	}
+	if c.Shortcut(ui.Super, ui.KeyMinus) {
+		a.zoomActiveTerminal(-1)
+		return
+	}
+	if c.Shortcut(ui.Super, ui.Key0) {
+		a.zoomActiveTerminal(0)
+		return
+	}
 	for i := range 9 {
 		if c.Shortcut(ui.Super, ui.Key1+ui.Key(i)) {
 			a.activateVisibleTab(i)
@@ -162,7 +209,7 @@ func (a *localTerm) handleShortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Super, ui.KeyR) {
 		if s := a.workspace.active; s != nil && s.isTerminal() {
-			if node := s.activePaneNode(); node != nil && node.term != nil {
+			if node := s.activePaneNode(); node != nil && node.files == nil && node.term != nil {
 				select {
 				case <-node.term.Done():
 					a.reconnectPane(s, node)
@@ -235,6 +282,35 @@ func (a *localTerm) settingsShortcuts(c *ui.Context) {
 					a.settings.draft.Shortcuts[i] = chord
 					a.settings.recordingShortcut, a.settings.err = 0, ""
 					return true
+				})
+			})
+		}
+	})
+	builtInShortcuts := [...]struct {
+		zh, en, chord string
+	}{
+		{"快速启动器", "Command Palette", "⌘K"},
+		{"在终端中查找", "Find in terminal", "⌘F"},
+		{"向右分屏 / 向下分屏", "Split right / Split down", "⌘D / ⌘⇧D"},
+		{"切换上 / 下一个分屏", "Focus previous / next pane", "⌘[ / ⌘]"},
+		{"按方向切换分屏焦点", "Directional pane focus", "⌘⌥← ↑ ↓ →"},
+		{"最大化 / 还原当前分屏", "Maximize / restore active pane", "⌘⇧↩"},
+		{"多终端同步广播输入", "Broadcast input to terminals", "⌘⇧I"},
+		{"切换上 / 下一个页签", "Previous / next tab", "⌘⇧[ / ⌘⇧]"},
+		{"按序号跳转页签", "Switch to tab 1–9", "⌘1 – ⌘9"},
+		{"放大 / 缩小 / 重置终端字号", "Zoom in / out / reset terminal font", "⌘+ / ⌘- / ⌘0"},
+		{"重连已断开的会话", "Reconnect ended session", "⌘R"},
+	}
+	settingsSection(c, a.tr("内置工作区与终端快捷键", "Built-in workspace & terminal shortcuts"), func() {
+		for i, item := range builtInShortcuts {
+			if i > 0 {
+				settingsDivider(c)
+			}
+			ui.Row(c.Key("builtin:"+item.chord)).MinHeight(40).Padding(6, 14).AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Text(c, a.tr(item.zh, item.en))
+				ui.Spacer(c)
+				ui.Box(c).Padding(3, 8).Radius(5).Background(theme.Background).Border(1, theme.Border).Children(func() {
+					ui.Text(c, item.chord).FontSize(interfaceTextSize(c, 11.5)).TextColor(theme.TextMuted)
 				})
 			})
 		}

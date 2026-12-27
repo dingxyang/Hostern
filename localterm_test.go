@@ -135,7 +135,7 @@ func TestConnectionTreeDrag(t *testing.T) {
 	}
 }
 
-func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
+func TestConnectionSidebarUnifiedTreeAndFilters(t *testing.T) {
 	dir := t.TempDir()
 	app := &localTerm{
 		tree: newTestTreeState(t, "",
@@ -157,60 +157,75 @@ func TestConnectionSidebarSeparatesLocalAndRemote(t *testing.T) {
 		for _, label := range labels {
 			rect, ok := view.Find(label)
 			if !ok || rect.Y <= y {
-				t.Fatalf("missing or out-of-order sidebar item %q", label)
+				t.Fatalf("missing or out-of-order sidebar item %q (y=%v <= prev=%v; texts=%v)", label, rect.Y, y, view.Texts())
 			}
 			y = rect.Y
 		}
 	}
-	checkOrder("本地目录", "Fixture folder", "Nested folder", "远程主机", "Fixture server", "Nested server", "分组", "Fixture empty group", "最近")
+	// Unified tree keeps mixed group as a single node instead of duplicating it across sections
+	// (each tree row emits 2 entries in Texts(): its accessible Label and its visible Text child).
 	texts := view.Texts()
-	recentTexts := texts[slices.Index(texts, "最近")+1:]
+	groupCount := 0
+	for _, txt := range texts {
+		if txt == "Fixture group" {
+			groupCount++
+		}
+	}
+	if groupCount != 2 {
+		t.Fatalf("expected mixed group rendered once (label+text=2) in unified tree, got %d in %v", groupCount, texts)
+	}
+	recentIdx := slices.Index(texts, "最近")
+	treeIdx := slices.Index(texts, "连接")
+	if recentIdx < 0 || treeIdx <= recentIdx {
+		t.Fatalf("expected Recent above Connections section, got %v", texts)
+	}
+	recentTexts := texts[recentIdx+1 : treeIdx]
 	remote := slices.Index(recentTexts, "Fixture server")
 	local := slices.Index(recentTexts, "Fixture folder")
 	if remote < 0 || local <= remote || slices.Contains(recentTexts, "Fixture group") {
-		t.Fatalf("expected one recent section in most-recent-first order, got %q", recentTexts)
+		t.Fatalf("expected Recent section in most-recent-first order without categories, got %q", recentTexts)
 	}
 
-	click(t, view, "本地目录")
-	if view.HasText("Nested folder") || !view.HasText("Nested server") {
-		t.Fatal("collapsing Local directories should only hide its own rows")
-	}
-	click(t, view, "本地目录")
-	click(t, view, "远程主机")
-	if view.HasText("Nested server") || !view.HasText("Nested folder") {
-		t.Fatal("collapsing Remote hosts should only hide its own rows")
-	}
-	view.Key(0, ui.KeySpace)
-	if !view.HasText("Nested server") {
-		t.Fatal("Space on the Remote hosts heading should reopen its rows")
-	}
-	click(t, view, "远程主机")
-
+	// Collapsing Recent hides only recent rows.
 	click(t, view, "最近")
-	texts = view.Texts()
-	recentAfter := texts[slices.Index(texts, "最近")+1:]
-	if slices.Contains(recentAfter, "Fixture server") || slices.Contains(recentAfter, "Fixture folder") {
-		t.Fatalf("collapsing Recent should hide its rows, got %q", recentAfter)
-	}
+	checkOrder("连接", "Fixture server", "Fixture folder", "Fixture group", "Nested server", "Nested folder", "Fixture empty group")
 	view.Key(0, ui.KeySpace)
-	texts = view.Texts()
-	recentAfter = texts[slices.Index(texts, "最近")+1:]
-	if !slices.Contains(recentAfter, "Fixture server") || !slices.Contains(recentAfter, "Fixture folder") {
-		t.Fatalf("Space on the Recent heading should reopen its rows, got %q", recentAfter)
+
+	// Filter pills: Remote vs Local vs All.
+	click(t, view, "远程")
+	if view.HasText("Fixture folder") || view.HasText("Nested folder") || view.HasText("Fixture empty group") || view.HasText("最近") {
+		t.Fatalf("Remote filter should hide local entries, empty groups, and Recent; got %v", view.Texts())
+	}
+	checkOrder("Fixture server", "Fixture group", "Nested server")
+
+	click(t, view, "本地")
+	if view.HasText("Fixture server") || view.HasText("Nested server") || view.HasText("Fixture empty group") {
+		t.Fatalf("Local filter should hide remote entries and empty groups; got %v", view.Texts())
+	}
+	checkOrder("Fixture folder", "Fixture group", "Nested folder")
+
+	click(t, view, "全部")
+	if !view.HasText("Fixture empty group") || !view.HasText("最近") {
+		t.Fatal("All filter should restore full unified tree and Recent section")
+	}
+
+	// Collapsing Connections hides tree items; search overrides collapse and restores on clear.
+	click(t, view, "连接")
+	if view.HasText("Nested server") || view.HasText("Nested folder") {
+		t.Fatal("collapsing Connections should hide tree rows")
 	}
 
 	click(t, view, "搜索连接")
 	view.Type("Nested server")
-	checkOrder("远程主机", "Fixture group", "Nested server")
-	for _, label := range []string{"本地目录", "Nested folder", "最近"} {
+	checkOrder("Fixture group", "Nested server")
+	for _, label := range []string{"Nested folder", "最近"} {
 		if _, ok := view.Find(label); ok {
 			t.Fatalf("search kept unrelated sidebar item %q", label)
 		}
 	}
-	view.Key(ui.Super, ui.KeyA)
-	view.Key(0, ui.KeyBackspace)
-	if view.HasText("Nested server") || !view.HasText("Nested folder") {
-		t.Fatal("clearing search should restore the previous section visibility")
+	click(t, view, "清除搜索")
+	if view.HasText("Nested server") || view.HasText("Nested folder") {
+		t.Fatal("clearing search should restore the collapsed Connections state")
 	}
 }
 
@@ -223,7 +238,7 @@ func TestRecentConnectionRequiresDoubleClick(t *testing.T) {
 		settings:  settingsState{state: store.AppState{RecentConnections: []string{"remote"}}},
 		workspace: workspaceState{sidebar: 270},
 	}
-	app.tree.collapsedSections[1] = true // hide remote tree section so only the Recent row is shown
+	app.tree.treeCollapsed = true // hide unified tree section so only the Recent row is shown
 	view := ui.NewTester(app.view, 900, 640)
 
 	rect, ok := view.Find("Recent server")
@@ -1509,7 +1524,7 @@ printf '%s|%s\n' "$1" "$2"
 	}
 	t.Cleanup(app.closeSessions)
 	view := ui.NewTester(app.view, 960, 1000)
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("Claude Code"); err == nil {
 		t.Fatal("Claude Code should be disabled when its executable is missing")
 	}
@@ -1528,7 +1543,7 @@ printf '%s|%s\n' "$1" "$2"
 	if err != nil || saved.AgentArguments[0] != `--test "two words"` || saved.AgentPaths["claude"] != customClaude {
 		t.Fatalf("saved agent settings = %+v, err = %v", saved, err)
 	}
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("Codex"); err != nil {
 		t.Fatal(err)
 	}
@@ -1546,7 +1561,7 @@ printf '%s|%s\n' "$1" "$2"
 	}
 
 	// Custom Claude executable path outside PATH should now work.
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("Claude Code"); err != nil {
 		t.Fatalf("Claude Code should be enabled via custom executable path: %v", err)
 	}
@@ -1968,7 +1983,7 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatalf("minimal mode was not persisted: %+v, err=%v", saved, err)
 	}
 
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("空分组"); err == nil {
 		t.Fatal("empty category should be disabled in the new terminal menu")
 	}
@@ -1979,7 +1994,7 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatalf("choosing a nested host did not launch its session: %+v", app.workspace.active)
 	}
 
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("工作目录"); err != nil {
 		t.Fatalf("root local directory was not reachable from the new terminal menu: %v", err)
 	}
@@ -1987,7 +2002,7 @@ func TestMinimalModeUI(t *testing.T) {
 		t.Fatalf("choosing a local directory did not launch its session: %+v", app.workspace.active)
 	}
 
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("设置…"); err != nil {
 		t.Fatalf("settings should be accessible from the minimal mode menu: %v", err)
 	}
@@ -2029,7 +2044,7 @@ func TestMinimalModeUI(t *testing.T) {
 	if saved, err = store.LoadPreferences(settingsPath, defaultInterfaceSizeString()); err != nil || saved.ViewMode != viewModeSidebar {
 		t.Fatalf("sidebar view mode was not persisted: %+v, err=%v", saved, err)
 	}
-	click(t, view, "新建终端")
+	click(t, view, "新建终端菜单")
 	if err := view.ChooseMenuItem("工作目录"); err == nil {
 		t.Fatal("connection tree entries should only appear in the new terminal menu in minimal mode")
 	}

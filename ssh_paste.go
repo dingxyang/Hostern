@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"strings"
 
@@ -61,20 +62,36 @@ func (a *localTerm) sshPasteView(c *ui.Context) {
 	}
 	c = c.Key("ssh-paste")
 	preview := strings.ReplaceAll(strings.ReplaceAll(p.text, "\r\n", "\n"), "\r", "\n")
+	lineCount := strings.Count(strings.TrimRight(preview, "\n"), "\n") + 1
+	confirmPaste := func() {
+		p.open = false
+		if p.available(a.workspace.active) {
+			p.term.Paste(p.text)
+		}
+	}
 	ui.Modal(c, &p.open, func() {
-		ui.Column(c).Width(460).Gap(10).Children(func() {
-			ui.Text(c, a.tr("预览多行粘贴", "Preview Multiline Paste")).FontSize(interfaceTextSize(c, 17)).Bold()
+		col := ui.Column(c).Width(460).Gap(10)
+		col.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputKeyDown && ev.Mods == ui.Super && ev.Key == ui.KeyEnter {
+				confirmPaste()
+				return true
+			}
+			return false
+		})
+		col.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("预览多行粘贴", "Preview Multiline Paste")).FontSize(interfaceTextSize(c, 17)).Bold()
+				ui.Spacer(c)
+				ui.Text(c, fmt.Sprintf(a.tr("共 %d 行", "%d lines"), lineCount)).
+					FontSize(interfaceTextSize(c, 12)).TextColor(c.Theme().TextMuted)
+			})
 			ui.Text(c, a.tr("SSH 目标 ", "SSH target ")+p.target).FillWidth()
 			ui.TextArea(c, &preview).Label(a.tr("待粘贴内容", "Text to Paste")).ReadOnly(true).Height(176).FillWidth()
-			ui.Text(c, a.tr("远端程序可能将换行作为回车处理。", "The remote program may treat line breaks as Enter.")).TextColor(c.Theme().TextMuted).FillWidth()
+			ui.Text(c, a.tr("远端程序可能将换行作为回车处理（按 ⌘↩ 快速粘贴）。", "The remote program may treat line breaks as Enter (press ⌘↩ to paste).")).
+				TextColor(c.Theme().TextMuted).FillWidth()
 			ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
 				ui.Button(c, a.tr("取消", "Cancel")).AutoFocus().OnClick(func() { p.open = false })
-				ui.PrimaryButton(c, a.tr("确认粘贴", "Paste to SSH")).OnClick(func() {
-					p.open = false
-					if p.available(a.workspace.active) {
-						p.term.Paste(p.text)
-					}
-				})
+				ui.PrimaryButton(c, a.tr("确认粘贴", "Paste to SSH")).OnClick(confirmPaste)
 			})
 		})
 	})

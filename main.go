@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -36,22 +37,25 @@ type session struct {
 	term            *terminal.Terminal
 	rootPane        *paneNode
 	activePane      *paneNode
+	zoomedPane      *paneNode
 	pinned          bool
 	tabColor        ui.Color
 	manualTitle     bool
 	hasBell         bool
 	hasNotification bool
 
-	searchOpen      bool
-	searchQuery     string
-	searchRegex     bool
-	searchMatches   []terminal.SearchMatch
-	searchCurrent   int
-	searchErr       string
-	lastSearchQuery string
-	lastSearchRegex bool
-	searchTimer     *time.Timer
-	searchTerm      *terminal.Terminal
+	searchOpen          bool
+	searchQuery         string
+	searchRegex         bool
+	searchCaseSensitive bool
+	searchMatches       []terminal.SearchMatch
+	searchCurrent       int
+	searchErr           string
+	lastSearchQuery     string
+	lastSearchRegex     bool
+	lastSearchCase      bool
+	searchTimer         *time.Timer
+	searchTerm          *terminal.Terminal
 }
 
 type editor struct {
@@ -67,20 +71,30 @@ type editor struct {
 	picking        bool
 	focusName      bool
 	error          string
+	testingConn    bool
+	testSuccess    bool
+	testResult     string
+	testSeq        uint64
+	tunnelType     string
+	tunnelBind     string
+	tunnelTarget   string
+	tunnelErr      string
 }
 
 type treeState struct {
 	projectionTree       *store.Tree
 	projectionSearch     string
-	sections             [3]map[string][]store.Entry
+	projectionFilter     store.EntryKind
+	children             map[string][]store.Entry
 	storePath            string
 	storeError           error
 	savingEntries        bool
 	tree                 *store.Tree
 	search               string
+	filter               store.EntryKind
 	selected             string
 	expanded             map[string]*bool
-	collapsedSections    [2]bool
+	treeCollapsed        bool
 	recentCollapsed      bool
 	doublePress          string
 	projectIcons         map[string]*ui.Bitmap
@@ -168,6 +182,7 @@ type workspaceState struct {
 	consoleTheme                    *terminal.Theme
 	windowFocused                   bool
 	windowClosing                   bool
+	broadcastPanes                  map[*paneNode]bool
 }
 
 type settingsState struct {
@@ -189,6 +204,7 @@ type settingsState struct {
 	ghosttyThemes        []string
 	ghosttyThemesLoaded  bool
 	ghosttyThemesLoading bool
+	confirmDiscard       bool
 }
 
 type modalState struct {
@@ -204,6 +220,9 @@ type modalState struct {
 	palette          paletteState
 	sshImport        *sshImportForm
 	sshPaste         *sshPastePreview
+	tunnelManager    *tunnelManagerModal
+	quickCommandVars *quickCommandVarsModal
+	broadcastPicker  *broadcastPickerModal
 }
 
 type probeCache struct {
@@ -237,9 +256,12 @@ type localTerm struct {
 	updates       updateState
 	herdr         herdrState
 	appMenu       *mygo.Menu
-	win           *mygo.Window
-	update        func(func())
-	openLocalPath func(target string, line, col int) error
+	win                *mygo.Window
+	update             func(func())
+	openLocalPath      func(target string, line, col int) error
+	openExternalEditor func(localPath string) error
+	sshControlForward  func(ctx context.Context, socket, action, flag, value, host string) error
+	pickSessionLogPath func(defaultName string) (string, error)
 }
 
 func main() {
@@ -913,6 +935,7 @@ func (a *localTerm) scheduleMaintenance() {
 	})
 }
 func (a *localTerm) closeSessions() {
+	a.saveGeneralWorkspaceNow()
 	if a.workspace.maintenance != nil {
 		a.workspace.maintenance.Stop()
 		a.workspace.maintenance = nil
@@ -940,10 +963,14 @@ func (s *session) close() {
 		s.preview = nil
 	}
 	if s.files != nil {
-		if s.files.cancel != nil {
-			s.files.cancel()
+		s.files.close()
+	}
+	if s.rootPane != nil {
+		for _, leaf := range s.rootPane.leaves() {
+			if leaf.files != nil {
+				leaf.files.close()
+			}
 		}
-
 	}
 	closed := make(map[*terminal.Terminal]bool)
 	for _, term := range s.allTerminals() {
@@ -974,6 +1001,8 @@ func (a *localTerm) launchSession(e store.Entry, files *fileSession) {
 	name := e.Name
 	if files != nil {
 		name = "SFTP · " + name
+		files.entryID = e.ID
+		files.launchEntry = e
 	}
 	rootLeaf := newLeafPane(e, nil)
 	rootLeaf.initialSize = a.estimatedGrid()
@@ -1111,6 +1140,29 @@ func (a *localTerm) cycleViewMode() {
 	case viewModeMinimal:
 		a.setViewMode(viewModeSidebar)
 	}
+}
+
+func (a *localTerm) openDefaultTerminal(c *ui.Context) {
+	if a.settings.prefs.ViewMode == viewModeProjects {
+		if project := a.tree.byID(a.workspace.projectID); project.Kind == store.Local || project.Kind == store.Host {
+			a.launch(project)
+			return
+		}
+	}
+	a.openLocal(c)
+}
+
+func (a *localTerm) entryActiveSessionCount(id string) int {
+	if id == "" {
+		return 0
+	}
+	count := 0
+	for _, s := range a.workspace.tabs {
+		if s != nil && s.entryID == id {
+			count++
+		}
+	}
+	return count
 }
 
 func (a *localTerm) openLocal(c *ui.Context) {

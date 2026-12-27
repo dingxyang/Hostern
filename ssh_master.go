@@ -16,8 +16,11 @@ import (
 
 // A lease belongs to a tab. Its panes use the same immutable socket path.
 type sshMaster struct {
-	socket string
-	refs   int
+	socket           string
+	refs             int
+	mu               sync.Mutex
+	dynamicForwards  []string
+	canceledForwards []string
 }
 
 func (m *sshMaster) command(e store.Entry) []string {

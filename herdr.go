@@ -588,6 +588,93 @@ func (a *localTerm) shouldShowHerdrBadge() bool {
 	return total > 0
 }
 
+func (a *localTerm) blockedAgentToolbarPill(c *ui.Context) {
+	if !a.herdr.connected {
+		return
+	}
+	var targetSession *session
+	var targetLeaf *paneNode
+	var detachedInfo *herdr.TerminalInfo
+	var displayName string
+
+	// 1. Check open tabs other than the currently visible foreground pane.
+	for _, s := range a.workspace.tabs {
+		if s == nil || !s.isTerminal() {
+			continue
+		}
+		isVisibleProject := a.settings.prefs.ViewMode != viewModeProjects || a.sessionProject(s) == a.workspace.projectID
+		for _, leaf := range s.ensureRootPane().leaves() {
+			if leaf.herdrAddress == "" {
+				continue
+			}
+			st := a.herdr.statuses[leaf.herdrAddress]
+			if st == nil || st.State != "blocked" {
+				continue
+			}
+			if s == a.workspace.active && isVisibleProject && s.activePaneNode() == leaf {
+				continue
+			}
+			targetSession = s
+			targetLeaf = leaf
+			displayName = s.name
+			break
+		}
+		if targetSession != nil {
+			break
+		}
+	}
+
+	// 2. Otherwise check detached background herdr-core terminals awaiting confirmation.
+	if targetSession == nil {
+		attached := a.attachedHerdrMap()
+		for i := range a.herdr.terminals {
+			info := &a.herdr.terminals[i]
+			if !info.IsLive() || attached[info.Address] != nil {
+				continue
+			}
+			if info.Status != nil && info.Status.State == "blocked" {
+				detachedInfo = info
+				displayName = info.DisplayName()
+				break
+			}
+		}
+	}
+
+	if targetSession == nil && detachedInfo == nil {
+		return
+	}
+
+	amber := ui.Hex("#CF873B")
+	theme := c.Theme()
+	label := fmt.Sprintf(a.tr("⚠ %s 等待确认 →", "⚠ %s awaiting input →"), displayName)
+	tip := a.tr("点击立即跳转到等待确认的 Agent 终端", "Click to jump to the Agent terminal awaiting confirmation")
+	btn := ui.ButtonBase(c.Key("blocked-agent-pill")).Height(24).PaddingX(8).Radius(5).Shrink(0).Center().
+		TabStop(false).Label(label).Tooltip(tip).
+		Background(amber.Mix(theme.Background, 0.84)).Border(1, amber).
+		OnClick(func() {
+			if targetSession != nil {
+				if a.settings.prefs.ViewMode == viewModeProjects {
+					a.workspace.projectID = a.sessionProject(targetSession)
+				}
+				if targetLeaf != nil {
+					targetSession.setActivePane(targetLeaf)
+					if targetSession.zoomedPane != nil && targetSession.zoomedPane != targetLeaf {
+						targetSession.zoomedPane = nil
+					}
+				}
+				a.activate(targetSession)
+			} else if detachedInfo != nil {
+				a.attachHerdrTerminal(*detachedInfo)
+			}
+		})
+	if btn.Hovered() {
+		btn.Background(amber.Mix(theme.SurfaceHover, 0.78))
+	}
+	btn.Children(func() {
+		ui.Text(c, label).SingleLine().MaxWidth(200).FontSize(interfaceTextSize(c, 11)).Bold().TextColor(amber)
+	})
+}
+
 func (a *localTerm) herdrStatusButton(c *ui.Context, compact bool) {
 	if !a.shouldShowHerdrBadge() {
 		return
