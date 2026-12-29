@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -207,7 +209,43 @@ type tabTitleForm struct {
 }
 
 func (a *localTerm) openTabTitle(s *session) {
-	a.modals.tabTitle = &tabTitleForm{session: s, title: s.name, open: true}
+	title, _ := a.tabCaption(s)
+	a.modals.tabTitle = &tabTitleForm{session: s, title: title, open: true}
+}
+
+// Derive the caption without overwriting the initial or user-supplied name.
+func (a *localTerm) tabCaption(s *session) (string, string) {
+	if !s.isTerminal() || s.kind != store.Local || s.activeTerm() == nil {
+		return s.name, s.name
+	}
+	pane := s.activePaneNode()
+	if pane != nil && (pane.files != nil || pane.launchEntry.Kind == store.Host) {
+		return s.name, s.name
+	}
+	dir := a.localTerminalDir(s)
+	title := s.name
+	if !s.manualTitle {
+		switch a.settings.prefs.TabTitleMode {
+		case store.TitleFixed:
+		case store.TitleShell:
+			if term := s.activeTerm(); term != nil {
+				if shellTitle := term.Title(); shellTitle != "" {
+					title = shellTitle
+				}
+			}
+		default:
+			if dir != "" {
+				title = filepath.Base(dir)
+				if home, err := os.UserHomeDir(); err == nil && filepath.Clean(dir) == filepath.Clean(home) {
+					title = "~"
+				}
+			}
+		}
+	}
+	if dir == "" {
+		dir = title
+	}
+	return title, dir
 }
 
 func (a *localTerm) localTerminalDir(s *session) string {
@@ -222,8 +260,17 @@ func (a *localTerm) localTerminalDir(s *session) string {
 			return dir
 		}
 	}
-	if p := s.activePaneNode(); p != nil && p.launchEntry.Kind == store.Local && filepath.IsAbs(p.launchEntry.Path) {
-		return p.launchEntry.Path
+	if p := s.activePaneNode(); p != nil && p.launchEntry.Kind == store.Local {
+		if p.herdrAddress != "" {
+			for _, info := range a.herdr.terminals {
+				if info.Address == p.herdrAddress && filepath.IsAbs(info.CWD) {
+					return info.CWD
+				}
+			}
+		}
+		if filepath.IsAbs(p.launchEntry.Path) {
+			return p.launchEntry.Path
+		}
 	}
 	if s.launchEntry.Kind == store.Local && filepath.IsAbs(s.launchEntry.Path) {
 		return s.launchEntry.Path
@@ -239,6 +286,30 @@ func (a *localTerm) terminalMenu(c *ui.Context, m *ui.Menu, s *session, selectio
 		return
 	}
 	a.quickCommandsMenu(c, m, s, selection)
+	if term != nil && s.kind == store.Local {
+		entry := s.launchEntry
+		if node := s.activePaneNode(); node != nil && node.launchEntry.Kind != "" {
+			entry = node.launchEntry
+		}
+		if entry.Kind == store.Local {
+			m.Submenu(a.tr("网络代理", "Network proxy"), func(m *ui.Menu) {
+				command := enableProxyCommand(resolveProxy(entry, a.settings.prefs, true))
+				if m.Item(a.tr("填入启用代理命令", "Insert Enable Proxy Command")).Disabled(command == "").Chosen() {
+					term.Paste(command)
+					a.workspace.focusTab = true
+				}
+				if m.Item(a.tr("填入关闭代理命令", "Insert Disable Proxy Command")).Chosen() {
+					term.Paste("unset " + strings.Join(proxyNames, " ") + " no_proxy NO_PROXY")
+					a.workspace.focusTab = true
+				}
+				m.Separator()
+				if m.Item(a.tr("全局代理设置…", "Global Proxy Settings…")).Chosen() {
+					a.openSettings()
+					a.settings.tab = settingsProxyTab
+				}
+			})
+		}
+	}
 	hostEntry, isHost := a.sessionHostEntry(s, s.activePaneNode())
 	if isHost && term != nil {
 		dir := term.Dir()
@@ -363,4 +434,24 @@ func (a *localTerm) tabTitleView(c *ui.Context, form *tabTitleForm) {
 			})
 		})
 	})
+}
+
+// Never paste credentials into a terminal or shell history.
+func enableProxyCommand(e store.Entry) string {
+	if e.ProxyURL == "" || store.ValidateProxy(e.ProxyURL, e.NoProxy) != nil {
+		return ""
+	}
+	u, err := url.Parse(e.ProxyURL)
+	if err != nil || u.User != nil {
+		return ""
+	}
+	env := localProxyEnv(e)
+	if e.NoProxy == "" {
+		env = append(env, "no_proxy=", "NO_PROXY=")
+	}
+	for i, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		env[i] = k + "=" + shellQuote(v)
+	}
+	return "export " + strings.Join(env, " ")
 }

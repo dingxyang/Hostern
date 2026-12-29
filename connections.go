@@ -30,7 +30,7 @@ func (e *editor) pageConfigured(id connectionPage) bool {
 		return strings.TrimSpace(e.entry.PortForwards) != ""
 	case connectionProxy:
 		if e.entry.Kind == store.Local {
-			return strings.TrimSpace(e.entry.ProxyURL) != "" || strings.TrimSpace(e.entry.NoProxy) != ""
+			return e.entry.ProxyDisabled || strings.TrimSpace(e.entry.ProxyURL) != "" || strings.TrimSpace(e.entry.NoProxy) != ""
 		}
 		return strings.TrimSpace(e.entry.ProxyJump) != ""
 	default:
@@ -140,14 +140,34 @@ func (e *editor) showField(field string) {
 	}
 }
 
+func resolveProxy(e store.Entry, p store.Preferences, forceOn bool) store.Entry {
+	if forceOn {
+		e.ProxyDisabled = false
+	}
+	if e.ProxyURL == "" && (p.ProxyEnabled || forceOn) {
+		e.ProxyURL = p.ProxyURL
+		if e.NoProxy == "" {
+			e.NoProxy = p.NoProxy
+		}
+	} else if e.ProxyURL == "" && p.ProxyURL != "" {
+		e.ProxyDisabled = true
+	}
+	return e
+}
+
+var proxyNames = []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
+
 func localProxyEnv(e store.Entry) []string {
 	var env []string
-	if e.ProxyURL != "" {
-		for _, name := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+	if e.ProxyDisabled {
+		e.ProxyURL, e.NoProxy = "", ""
+	}
+	if e.ProxyURL != "" || e.ProxyDisabled {
+		for _, name := range proxyNames {
 			env = append(env, name+"="+e.ProxyURL)
 		}
 	}
-	if e.NoProxy != "" {
+	if e.NoProxy != "" || e.ProxyDisabled {
 		env = append(env, "no_proxy="+e.NoProxy, "NO_PROXY="+e.NoProxy)
 	}
 	return env

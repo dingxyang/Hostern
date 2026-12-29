@@ -39,6 +39,7 @@ type Entry struct {
 	ExtraSSHArgs        string    `json:"extraSshArgs,omitempty"`
 	Path                string    `json:"path,omitempty"`
 	StartupCommand      string    `json:"startupCommand,omitempty"`
+	ProxyDisabled       bool      `json:"proxyDisabled,omitempty"`
 	ProxyURL            string    `json:"proxyUrl,omitempty"`
 	NoProxy             string    `json:"noProxy,omitempty"`
 	InProjects          bool      `json:"inProjects,omitempty"`
@@ -87,7 +88,7 @@ func (e Entry) Validated() (Entry, error) {
 		e.ExtraSSHArgs = ""
 	}
 	if e.Kind != Local {
-		e.ProxyURL, e.NoProxy = "", ""
+		e.ProxyURL, e.NoProxy, e.ProxyDisabled = "", "", false
 	}
 	switch e.Kind {
 	case Category:
@@ -98,11 +99,8 @@ func (e Entry) Validated() (Entry, error) {
 		}
 		e.Host, e.User, e.Port = "", "", ""
 		e.ProxyURL, e.NoProxy = strings.TrimSpace(e.ProxyURL), strings.TrimSpace(e.NoProxy)
-		if e.ProxyURL != "" && !validProxyURL(e.ProxyURL) {
-			return e, &ValidationError{Code: ErrLocalProxyURLInvalid, Field: "proxyUrl"}
-		}
-		if strings.ContainsFunc(e.NoProxy, unicode.IsControl) {
-			return e, &ValidationError{Code: ErrLocalProxyBypassInvalid, Field: "noProxy"}
+		if err := ValidateProxy(e.ProxyURL, e.NoProxy); err != nil {
+			return e, err
 		}
 	case Host:
 		e.Path = ""
@@ -154,6 +152,16 @@ func (e Entry) Validated() (Entry, error) {
 		return e, &ValidationError{Code: ErrUnknownEntryKind, Field: "kind"}
 	}
 	return e, nil
+}
+
+func ValidateProxy(address, bypass string) error {
+	if address != "" && !validProxyURL(address) {
+		return &ValidationError{Code: ErrLocalProxyURLInvalid, Field: "proxyUrl"}
+	}
+	if strings.ContainsFunc(bypass, unicode.IsControl) {
+		return &ValidationError{Code: ErrLocalProxyBypassInvalid, Field: "noProxy"}
+	}
+	return nil
 }
 
 func validProxyURL(value string) bool {

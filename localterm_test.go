@@ -590,7 +590,20 @@ func TestLocalTerminalTabs(t *testing.T) {
 		t.Fatalf("double click opened %d tabs, want 1", len(app.workspace.tabs))
 	}
 	first := app.workspace.active
-	view.Type("pwd; exit 7")
+	if err := os.Mkdir(filepath.Join(dir, "caption-check"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	view.Type("cd caption-check")
+	view.Key(0, ui.KeyEnter)
+	deadline := time.Now().Add(3 * time.Second)
+	for !view.HasText("caption-check") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		view.Frame()
+	}
+	if !view.HasText("caption-check") {
+		t.Fatal("tab did not follow cd")
+	}
+	view.Type("cd ..; pwd; exit 7")
 	view.Key(0, ui.KeyEnter)
 	select {
 	case <-first.term.Done():
@@ -618,7 +631,7 @@ func TestLocalTerminalTabs(t *testing.T) {
 	}
 	second := app.workspace.active
 	secondTerm := second.term
-	closeFirst, ok := view.Find("关闭 工作目录")
+	closeFirst, ok := view.Find("关闭 " + filepath.Base(dir))
 	if !ok {
 		t.Fatal("first tab close button was not rendered")
 	}
@@ -626,11 +639,11 @@ func TestLocalTerminalTabs(t *testing.T) {
 	if app.workspace.active != first {
 		t.Fatal("clicking the first tab did not switch to it")
 	}
-	click(t, view, "关闭 工作目录")
+	click(t, view, "关闭 "+filepath.Base(dir))
 	if app.workspace.active != second || len(app.workspace.tabs) != 1 {
 		t.Fatal("closing the active tab did not select the remaining tab")
 	}
-	click(t, view, "关闭 工作目录")
+	click(t, view, "关闭 "+filepath.Base(dir))
 	if app.workspace.active != nil || len(app.workspace.tabs) != 0 {
 		t.Fatal("closing the last tab did not restore the empty state")
 	}

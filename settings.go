@@ -45,6 +45,7 @@ const (
 	settingsQuickCommandsTab
 	settingsThemeTab
 	settingsUpdatesTab
+	settingsProxyTab
 )
 
 var defaultInterfaceSize = ui.LightTheme().FontSize
@@ -202,6 +203,15 @@ func (a *localTerm) saveSettings() {
 		return
 	}
 	next := a.settings.draft.WithDefaults(defaultInterfaceSizeString())
+	next.ProxyURL, next.NoProxy = strings.TrimSpace(next.ProxyURL), strings.TrimSpace(next.NoProxy)
+	if err := store.ValidateProxy(next.ProxyURL, next.NoProxy); err != nil || (next.ProxyEnabled && next.ProxyURL == "") {
+		a.settings.tab, a.settings.search = settingsProxyTab, ""
+		a.settings.err = a.tr("请输入代理地址", "Enter a proxy URL")
+		if err != nil {
+			a.settings.err = a.formatError(err)
+		}
+		return
+	}
 	switch next.ViewMode {
 	case viewModeSidebar, viewModeProjects, viewModeMinimal:
 	default:
@@ -316,7 +326,7 @@ func (a *localTerm) settingsDirty() bool {
 	base := a.settings.prefs.WithDefaults(defaultInterfaceSizeString())
 	base.ViewMode = a.currentViewMode()
 	draft := a.settings.draft.WithDefaults(defaultInterfaceSizeString())
-	if draft.ViewMode != base.ViewMode ||
+	if draft.ProxyEnabled != base.ProxyEnabled || draft.ProxyURL != base.ProxyURL || draft.NoProxy != base.NoProxy || draft.ViewMode != base.ViewMode ||
 		draft.Appearance != base.Appearance ||
 		draft.ThemeStyle != base.ThemeStyle ||
 		draft.TerminalTheme != base.TerminalTheme ||
@@ -333,7 +343,7 @@ func (a *localTerm) settingsDirty() bool {
 		draft.CursorStyle != base.CursorStyle ||
 		draft.NoCursorBlink != base.NoCursorBlink ||
 		draft.Scrollback != base.Scrollback ||
-		draft.AutoTitle != base.AutoTitle ||
+		draft.TabTitleMode != base.TabTitleMode ||
 		draft.ConfirmCloseActive != base.ConfirmCloseActive ||
 		draft.SkipStartupTerminal != base.SkipStartupTerminal ||
 		draft.RestoreWorkspace != base.RestoreWorkspace ||
@@ -403,6 +413,8 @@ func settingsIcon(c *ui.Context, page int, color ui.Color) {
 				MoveTo(x+5.3, y+9).LineTo(x+5.6, y+9).
 				MoveTo(x+7.5, y+5.9).LineTo(x+7.8, y+5.9).
 				MoveTo(x+11.5, y+5.9).LineTo(x+11.8, y+5.9)
+		case settingsProxyTab:
+			detail.MoveTo(x+3, y+5).LineTo(x+15, y+5).LineTo(x+12, y+2).MoveTo(x+15, y+13).LineTo(x+3, y+13).LineTo(x+6, y+16)
 		case settingsUpdatesTab:
 			detail.MoveTo(x+14.5, y+6.75).
 				CubeTo(x+13.5, y+3.5, x+9.5, y+2, x+6.25, y+3.65).
@@ -426,7 +438,7 @@ func (a *localTerm) settingsView(c *ui.Context) {
 		settingsAppearanceTab: {
 			a.tr("外观", "Appearance"),
 			a.tr("自定义界面语言、启动行为、明暗模式与字体排版。", "Customize language, launch behavior, color mode, and typography."),
-			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 关闭确认 恢复 会话 line height ligatures cursor blink scrollback option alt title confirm restore session herdr herdr-core hc 后台 持久化 persistent background",
+			"布局 视图 项目 极简 layout view project minimal 语言 启动 深色 浅色 字体 字号 加粗 终端 language launch dark light font size bold terminal 行高 连字 光标 滚动 标题 页签 标题 目录 tab title shell 关闭确认 恢复 会话 line height ligatures cursor blink scrollback option alt title confirm restore session herdr herdr-core hc 后台 持久化 persistent background",
 			a.settingsAppearance,
 		},
 		settingsShortcutsTab: {
@@ -447,6 +459,12 @@ func (a *localTerm) settingsView(c *ui.Context) {
 			a.tr("选择界面与终端的配色风格，保存前可实时预览。", "Choose a color palette for the interface and terminal with live preview."),
 			"配色 海蓝 松林 color palette ocean forest ghostty 终端主题",
 			a.settingsTheme,
+		},
+		settingsProxyTab: {
+			a.tr("网络代理", "Network proxy"),
+			a.tr("适用于新建的本地终端及其子进程。连接专属配置优先。", "Applies to new local shells and child processes. Connection settings take priority."),
+			"全局 网络 代理 proxy http https socks5 no_proxy",
+			a.settingsProxy,
 		},
 		settingsUpdatesTab: {
 			a.tr("更新", "Updates"),
@@ -762,7 +780,16 @@ func (a *localTerm) settingsAppearance(c *ui.Context) {
 				ui.Checkbox(c, &a.settings.draft.OptionAsAlt, a.tr("将 Option 键作为 Alt/Meta（macOS）", "Use Option key as Alt/Meta (macOS)"))
 			})
 			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Checkbox(c, &a.settings.draft.AutoTitle, a.tr("自动跟随终端动态标题（OSC 0/2）", "Follow terminal title automatically (OSC 0/2)"))
+				ui.Text(c, a.tr("本地页签标题", "Local tab title")).Grow(1).MinWidth(0)
+				settingsSegmented(c, func() {
+					for _, item := range []struct{ mode, label string }{
+						{store.TitleDirectory, a.tr("当前目录", "Directory")},
+						{store.TitleShell, a.tr("Shell 标题", "Shell")},
+						{store.TitleFixed, a.tr("初始标题", "Initial")},
+					} {
+						settingsSegmentButton(c, item.label, a.settings.draft.TabTitleMode == item.mode, func() { a.settings.draft.TabTitleMode = item.mode })
+					}
+				})
 			})
 			ui.Row(c).MinHeight(38).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Checkbox(c, &a.settings.draft.ConfirmCloseActive, a.tr("关闭运行中的会话前二次确认", "Confirm before closing active sessions"))
@@ -905,4 +932,15 @@ func (a *localTerm) tr(chinese, english string) string {
 		return english
 	}
 	return chinese
+}
+
+func (a *localTerm) settingsProxy(c *ui.Context) {
+	p := &a.settings.draft
+	formCard(c, a.tr("全局代理", "Global proxy"), func() {
+		ui.Checkbox(c, &p.ProxyEnabled, a.tr("默认启用代理", "Enable proxy by default"))
+		formInput(c, a.tr("代理地址", "Proxy URL"), &p.ProxyURL, "http://127.0.0.1:7890")
+		formInput(c, a.tr("绕过代理", "Proxy bypass"), &p.NoProxy, "localhost,127.0.0.1")
+		ui.Text(c, a.tr("支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。绕过列表用逗号分隔。", "Supports HTTP, HTTPS, SOCKS5 and SOCKS5H. Separate bypass entries with commas.")).TextColor(c.Theme().TextMuted)
+		ui.Text(c, a.tr("已有终端可在 Shell 提示符处右键选择「网络代理」，按回车生效。", "At an existing shell prompt, right-click Network proxy and press Enter to apply.")).TextColor(c.Theme().TextMuted)
+	})
 }

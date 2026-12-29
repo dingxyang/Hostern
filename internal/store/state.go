@@ -44,7 +44,17 @@ type SFTPFavorite struct {
 
 type ViewMode string
 
+const (
+	TitleDirectory = "directory"
+	TitleShell     = "shell"
+	TitleFixed     = "fixed"
+)
+
 type Preferences struct {
+	TabTitleMode        string            `json:"tabTitleMode,omitempty"`
+	ProxyEnabled        bool              `json:"proxyEnabled,omitempty"`
+	ProxyURL            string            `json:"proxyUrl,omitempty"`
+	NoProxy             string            `json:"noProxy,omitempty"`
 	ViewMode            ViewMode          `json:"viewMode,omitempty"`
 	Appearance          string            `json:"appearance"`
 	ThemeStyle          string            `json:"themeStyle,omitempty"`
@@ -85,6 +95,13 @@ func (p Preferences) Clone() Preferences {
 
 func (p Preferences) WithDefaults(defaultUIFontSize string) Preferences {
 	p = p.Clone()
+	if p.TabTitleMode == "" && p.AutoTitle {
+		p.TabTitleMode = TitleShell
+	}
+	p.AutoTitle = false
+	if p.TabTitleMode != TitleShell && p.TabTitleMode != TitleFixed {
+		p.TabTitleMode = TitleDirectory
+	}
 	p.Appearance = NormalizeAppearance(p.Appearance)
 	p.ThemeStyle = NormalizeThemeStyle(p.ThemeStyle)
 	if p.Language != "en" {

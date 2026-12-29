@@ -752,6 +752,9 @@ func (a *localTerm) newTerminalFor(e store.Entry, s *session, node *paneNode, la
 	if err != nil {
 		return nil, herdr.TerminalInfo{}, err
 	}
+	if e.Kind == store.Local {
+		e = resolveProxy(e, launch.prefs, false)
+	}
 	if e.Kind == store.Local && launch.prefs.HerdrCore {
 		client := launch.client
 		if client == nil {
@@ -795,22 +798,6 @@ func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNod
 		NoBlink:     prefs.NoCursorBlink,
 		Scrollback:  terminalScrollbackBytesFor(prefs),
 		OptionAsAlt: prefs.OptionAsAlt,
-		OnTitle: func(title string) {
-			if title == "" || s == nil {
-				return
-			}
-			apply := func() {
-				if a.settings.prefs.AutoTitle && !s.manualTitle && (node == nil || s.activePane == node) {
-					s.name = title
-					a.modals.palette.cached = false
-				}
-			}
-			if a.update != nil {
-				a.update(apply)
-			} else {
-				apply()
-			}
-		},
 		OnBell: func() {
 			a.notifyTerminalEvent(s, "", "", true)
 		},

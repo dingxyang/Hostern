@@ -94,7 +94,8 @@ func (a *localTerm) paletteItems(query string) []paletteItem {
 				chord = fmt.Sprintf("⌘%d", visIdx+1)
 			}
 		}
-		add(fmt.Sprintf("tab:%p", tab), a.tr("页签", "Tab"), tab.name, sub, chord, tab.name+" "+sub, 80, func(_ *ui.Context) {
+		title, dir := a.tabCaption(tab)
+		add(fmt.Sprintf("tab:%p", tab), a.tr("页签", "Tab"), title, sub, chord, title+" "+tab.name+" "+dir+" "+sub, 80, func(_ *ui.Context) {
 			a.activate(tab)
 		})
 	}

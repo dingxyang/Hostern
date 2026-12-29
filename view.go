@@ -914,6 +914,7 @@ func (a *localTerm) emptyWorkspaceView(c *ui.Context) {
 }
 
 func (a *localTerm) tabHeader(c *ui.Context, s *session) {
+	title, tooltip := a.tabCaption(s)
 	active := a.workspace.active == s
 	theme := c.Theme()
 	color := theme.TextMuted
@@ -946,7 +947,7 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 			rightPad = 8
 		}
 		tab := ui.ButtonBase(c).MinWidth(0).Height(terminalTabContentHeight-2).Padding(0, rightPad, 0, 8).
-			AlignItems(ui.Center).Gap(5).Role(ui.RoleTab).Selected(active).Background(ui.Transparent).FocusRing(false).Label(s.name).Tooltip(s.name).
+			AlignItems(ui.Center).Gap(5).Role(ui.RoleTab).Selected(active).Background(ui.Transparent).FocusRing(false).Label(title).Tooltip(tooltip).
 			Drag(tabDrag{session: s}).
 			OnClick(func() { a.activate(s) })
 		if tab.DoubleClicked() {
@@ -969,14 +970,14 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 					p.Line(x+5, y+7.5, x+5, y+11, 1, color)
 				})
 			}
-			label := ui.Text(c, s.name).SingleLine().MinWidth(0).FontSize(interfaceTextSize(c, 12)).TextColor(color)
+			label := ui.Text(c, title).SingleLine().MinWidth(0).FontSize(interfaceTextSize(c, 12)).TextColor(color)
 			if active {
 				label.Bold()
 			}
 			if status := a.tabHerdrStatus(s); status != nil {
 				label, color := a.herdrStatusLabel(status)
 				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(color).Tooltip(label)
-				tab.Tooltip(s.name + " · " + label)
+				tab.Tooltip(tooltip + " · " + label)
 			} else if !active && (s.hasNotification || s.hasBell) {
 				dotColor := theme.Focus
 				if s.hasNotification {
@@ -987,7 +988,7 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 		})
 		if !s.pinned {
 			closeButton := ui.ButtonBase(c).Size(22, 22).Shrink(0).Center().Background(ui.Transparent).FocusRing(false).
-				Label(a.tr("关闭 ", "Close ") + s.name).Tooltip(a.tr("关闭页签", "Close tab")).
+				Label(a.tr("关闭 ", "Close ") + title).Tooltip(a.tr("关闭页签", "Close tab")).
 				OnClick(func() { a.requestCloseTab(s) })
 			closeColor := theme.TextMuted
 			if closeButton.Hovered() {
@@ -1376,7 +1377,8 @@ func (a *localTerm) connectionProxyFields(c *ui.Context, form *editor) {
 		if form.entry.Kind == store.Local {
 			formInput(c, a.tr("代理地址（可选）", "Proxy URL (optional)"), &form.entry.ProxyURL, "http://127.0.0.1:7890")
 			formInput(c, a.tr("绕过代理（可选）", "Proxy bypass (optional)"), &form.entry.NoProxy, "localhost,127.0.0.1")
-			ui.Text(c, a.tr("应用于此目录下终端及其子进程。支持 HTTP、HTTPS 和 SOCKS5，绕过列表用逗号分隔。留空时继承应用环境。", "Applies to this directory’s terminal and its child processes. Supports HTTP, HTTPS, and SOCKS5. Separate bypass entries with commas. Blank fields inherit the app environment.")).
+			ui.Checkbox(c, &form.entry.ProxyDisabled, a.tr("此目录始终关闭代理", "Always disable proxy for this directory"))
+			ui.Text(c, a.tr("地址留空时跟随全局设置。填写地址可单独启用代理。", "Leave the URL blank to follow global settings, or enter a URL to enable a custom proxy.")).
 				FontSize(interfaceTextSize(c, 12)).TextColor(c.Theme().TextMuted)
 			return
 		}

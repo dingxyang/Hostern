@@ -38,6 +38,7 @@ type paneNode struct {
 	initialSize  herdr.InitialSize
 	createdMS    uint64
 	herdrAddress string
+	startError   string
 	reconnecting bool
 	zoomDelta    float32
 }
@@ -755,6 +756,15 @@ func (a *localTerm) renderPaneNode(c *ui.Context, s *session, node *paneNode) {
 	}
 	box.Children(func() {
 		if node.term == nil {
+			if node.startError != "" {
+				ui.Text(key, a.tr("终端启动失败", "Terminal failed to start")).Margin(12)
+				ui.Row(key).Gap(8).Margin(12).Children(func() {
+					ui.Button(key, a.tr("重试", "Retry")).OnClick(func() { a.startRestoredPane(s, node) })
+					ui.Button(key, a.tr("关闭分屏", "Close pane")).OnClick(func() { a.closePaneNode(s, node) })
+				})
+				ui.Text(key, node.startError).TextColor(c.Theme().TextMuted).Margin(12)
+				return
+			}
 			ui.Text(key, a.tr("正在启动终端…", "Starting terminal…")).TextColor(c.Theme().TextMuted).Margin(12)
 			return
 		}

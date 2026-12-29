@@ -5,9 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
-	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -235,38 +233,8 @@ func (a *localTerm) restoreGeneralWorkspace() bool {
 			activeTarget = s
 		}
 
-		launch := a.terminalLaunch()
-		theme := launch.theme
-		for _, leafNode := range leaves {
-			leaf := leafNode
-			entry := leaf.launchEntry
-			sess := s
-			a.runTask(func() func() {
-				var term *terminal.Terminal
-				var info herdr.TerminalInfo
-				var err error
-				term, info, err = a.newTerminalFor(entry, sess, leaf, launch)
-				return func() {
-					if !slices.Contains(a.workspace.tabs, sess) || (sess.rootPane != nil && !sess.rootPane.contains(leaf)) {
-						if term != nil {
-							_ = term.Close()
-						}
-						return
-					}
-					if err != nil {
-						return
-					}
-					leaf.herdrAddress, leaf.createdMS = info.Address, info.CreatedMS
-					leaf.term = term
-					if sess.activePane == leaf {
-						sess.term = term
-					}
-					a.applyPaneTerminalPrefs(leaf, a.settings.prefs)
-					if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != theme {
-						term.SetTheme(a.workspace.consoleTheme, nil)
-					}
-				}
-			})
+		for _, leaf := range leaves {
+			a.startRestoredPane(s, leaf)
 		}
 	}
 
@@ -274,4 +242,34 @@ func (a *localTerm) restoreGeneralWorkspace() bool {
 		a.activate(activeTarget)
 	}
 	return restoredCount > 0
+}
+
+func (a *localTerm) startRestoredPane(s *session, leaf *paneNode) {
+	leaf.startError = ""
+	launch := a.terminalLaunch()
+	entry := leaf.launchEntry
+	a.runTask(func() func() {
+		term, info, err := a.newTerminalFor(entry, s, leaf, launch)
+		return func() {
+			if !slices.Contains(a.workspace.tabs, s) || (s.rootPane != nil && !s.rootPane.contains(leaf)) {
+				if term != nil {
+					_ = term.Close()
+				}
+				return
+			}
+			if err != nil {
+				leaf.startError = a.formatError(err)
+				return
+			}
+			leaf.herdrAddress, leaf.createdMS = info.Address, info.CreatedMS
+			leaf.term = term
+			if s.activePane == leaf {
+				s.term = term
+			}
+			a.applyPaneTerminalPrefs(leaf, a.settings.prefs)
+			if a.workspace.consoleTheme != nil && a.workspace.consoleTheme != launch.theme {
+				term.SetTheme(a.workspace.consoleTheme, nil)
+			}
+		}
+	})
 }
