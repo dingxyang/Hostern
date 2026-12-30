@@ -562,6 +562,15 @@ func (a *localTerm) removeRecentConnection(c *ui.Context, id string) {
 	a.saveAppStateAsync(c, next)
 }
 
+func (a *localTerm) clearRecentConnections(c *ui.Context) {
+	if len(a.settings.state.RecentConnections) == 0 {
+		return
+	}
+	next := a.settings.state.Clone()
+	next.RecentConnections = nil
+	a.saveAppStateAsync(c, next)
+}
+
 func (a *localTerm) recentEntries() []store.Entry {
 	var out []store.Entry
 	for _, id := range a.settings.state.RecentConnections {
@@ -569,7 +578,7 @@ func (a *localTerm) recentEntries() []store.Entry {
 		if e.ID != "" && e.Kind != store.Category {
 			out = append(out, e)
 		}
-		if len(out) >= 5 {
+		if len(out) >= maxRecentConnections {
 			break
 		}
 	}

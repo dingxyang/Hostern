@@ -41,6 +41,10 @@ type paneNode struct {
 	startError   string
 	reconnecting bool
 	zoomDelta    float32
+	oscStatus    *terminal.ProgramStatus
+	resumeArgv   []string
+	resumeCWD    string
+	dropUpload   *sshDropUpload
 }
 
 func (a *localTerm) focusActiveTerminal() {
@@ -600,6 +604,10 @@ func (a *localTerm) closePaneNode(s *session, target *paneNode) {
 		s.zoomedPane = nil
 	}
 	wasHerdr := target.herdrAddress != ""
+	if target.dropUpload != nil {
+		target.dropUpload.cancelUpload()
+		target.dropUpload = nil
+	}
 	if target.files != nil {
 		target.files.close()
 		target.files = nil
@@ -773,6 +781,11 @@ func (a *localTerm) renderPaneNode(c *ui.Context, s *session, node *paneNode) {
 			s.setActivePane(node)
 			a.terminalMenu(c, m, s, selection)
 		}).Grow(1).MinHeight(0).Bind(&node.view)
+		if dropped := box.DroppedFiles(); len(dropped) > 0 {
+			a.handleTerminalFileDrop(s, node, dropped)
+		} else if dropped := view.DroppedFiles(); len(dropped) > 0 {
+			a.handleTerminalFileDrop(s, node, dropped)
+		}
 		if (!a.workspace.focusTab && view.Focused()) || view.Pressed() {
 			s.setActivePane(node)
 		}
@@ -780,6 +793,7 @@ func (a *localTerm) renderPaneNode(c *ui.Context, s *session, node *paneNode) {
 			node.view.Focus()
 			a.workspace.focusTab = false
 		}
+		a.renderPaneDropBanner(key, node)
 		select {
 		case <-node.term.Done():
 			ui.Row(key).AlignItems(ui.Center).Gap(10).Padding(6, 12).Background(c.Theme().Surface).FillWidth().Shrink(0).Children(func() {

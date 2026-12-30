@@ -27,21 +27,34 @@ func (a *localTerm) snapshotGeneralPane(s *session, n *paneNode) *store.SavedPan
 		switch entry.Kind {
 		case store.Local:
 			dir := entry.Path
+			var resumeArgv []string
+			var resumeCWD string
 			if n.term != nil {
-				if pdir := n.term.ProcessDir(); pdir != "" && store.CheckDirectory(pdir) == nil {
-					dir = pdir
-				} else if odir := n.term.Dir(); filepath.IsAbs(odir) && store.CheckDirectory(odir) == nil {
-					dir = odir
+				if res := n.term.ProgramResume(); res != nil && len(res.Argv) > 0 {
+					resumeArgv = append([]string(nil), res.Argv...)
+					if res.CWD != "" && store.CheckDirectory(res.CWD) == nil {
+						resumeCWD = res.CWD
+						dir = res.CWD
+					}
+				}
+				if resumeCWD == "" {
+					if pdir := n.term.ProcessDir(); pdir != "" && store.CheckDirectory(pdir) == nil {
+						dir = pdir
+					} else if odir := n.term.Dir(); filepath.IsAbs(odir) && store.CheckDirectory(odir) == nil {
+						dir = odir
+					}
 				}
 			}
 			if dir == "" {
 				return nil
 			}
 			return &store.SavedPaneSnapshot{
-				EntryID: entry.ID,
-				Kind:    store.Local,
-				Name:    entry.Name,
-				Path:    dir,
+				EntryID:    entry.ID,
+				Kind:       store.Local,
+				Name:       entry.Name,
+				Path:       dir,
+				ResumeArgv: resumeArgv,
+				ResumeCWD:  resumeCWD,
 			}
 		case store.Host:
 			if entry.Host == "" && entry.ID == "" {
@@ -164,6 +177,10 @@ func (a *localTerm) buildRestoredPaneTree(snap *store.SavedPaneSnapshot) *paneNo
 		}
 		leaf := newLeafPane(entry, nil)
 		leaf.initialSize = a.estimatedGrid()
+		if len(snap.ResumeArgv) > 0 {
+			leaf.resumeArgv = append([]string(nil), snap.ResumeArgv...)
+			leaf.resumeCWD = snap.ResumeCWD
+		}
 		return leaf
 	}
 	first := a.buildRestoredPaneTree(snap.First)

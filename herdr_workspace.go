@@ -7,6 +7,7 @@ import (
 
 	"github.com/dingxyang/localterm/internal/herdr"
 	"github.com/dingxyang/localterm/internal/store"
+	"github.com/dingxyang/localterm/internal/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -192,15 +193,87 @@ func (a *localTerm) tabHerdrStatus(s *session) *herdr.Status {
 		if st == nil {
 			continue
 		}
-		switch st.State {
-		case "error":
-			return st
-		case "blocked":
+		if statusPriority(st.State) > statusPriorityOf(best) {
 			best = st
-		case "done":
-			if best == nil {
-				best = st
+		}
+	}
+	return best
+}
+
+func statusPriority(state string) int {
+	switch state {
+	case "error":
+		return 5
+	case "blocked":
+		return 4
+	case "working":
+		return 3
+	case "done":
+		return 2
+	case "idle":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func statusPriorityOf(st *herdr.Status) int {
+	if st == nil {
+		return 0
+	}
+	return statusPriority(st.State)
+}
+
+func oscToHerdrStatus(st *terminal.ProgramStatus) *herdr.Status {
+	if st == nil {
+		return nil
+	}
+	out := &herdr.Status{
+		State: st.State,
+		App:   st.App,
+		Title: st.Title,
+		Msg:   st.Msg,
+	}
+	if st.Kind != "" {
+		k := st.Kind
+		out.Kind = &k
+	}
+	if st.Progress != nil {
+		p := *st.Progress
+		out.Progress = &p
+	}
+	return out
+}
+
+// tabStatus returns the highest-priority program status across all panes of a
+// tab, combining herdr-core reported states and direct OSC 7501 reports.
+func (a *localTerm) tabStatus(s *session) *herdr.Status {
+	best := a.tabHerdrStatus(s)
+	if s == nil || !s.isTerminal() || s.rootPane == nil {
+		return best
+	}
+	for _, leaf := range s.rootPane.leaves() {
+		if leaf.files != nil {
+			continue
+		}
+		st := leaf.oscStatus
+		if st == nil && leaf.term != nil {
+			st = leaf.term.ProgramStatus()
+		}
+		if st == nil {
+			continue
+		}
+		// Ignore stale active states after the terminal process has exited.
+		if leaf.term != nil && (st.State == "working" || st.State == "blocked") {
+			select {
+			case <-leaf.term.Done():
+				continue
+			default:
 			}
+		}
+		cand := oscToHerdrStatus(st)
+		if statusPriority(cand.State) > statusPriorityOf(best) {
+			best = cand
 		}
 	}
 	return best

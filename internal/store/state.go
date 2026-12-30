@@ -196,15 +196,17 @@ type WorkspaceTab struct {
 	Root        *WorkspacePane `json:"root"`
 }
 type SavedPaneSnapshot struct {
-	Axis    string             `json:"axis,omitempty"`
-	Size    float32            `json:"size,omitempty"`
-	EntryID string             `json:"entryId,omitempty"`
-	Kind    EntryKind          `json:"kind,omitempty"`
-	Name    string             `json:"name,omitempty"`
-	Host    string             `json:"host,omitempty"`
-	Path    string             `json:"path,omitempty"`
-	First   *SavedPaneSnapshot `json:"first,omitempty"`
-	Second  *SavedPaneSnapshot `json:"second,omitempty"`
+	Axis       string             `json:"axis,omitempty"`
+	Size       float32            `json:"size,omitempty"`
+	EntryID    string             `json:"entryId,omitempty"`
+	Kind       EntryKind          `json:"kind,omitempty"`
+	Name       string             `json:"name,omitempty"`
+	Host       string             `json:"host,omitempty"`
+	Path       string             `json:"path,omitempty"`
+	ResumeArgv []string           `json:"resumeArgv,omitempty"`
+	ResumeCWD  string             `json:"resumeCwd,omitempty"`
+	First      *SavedPaneSnapshot `json:"first,omitempty"`
+	Second     *SavedPaneSnapshot `json:"second,omitempty"`
 }
 
 type SavedTabSnapshot struct {

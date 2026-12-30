@@ -92,15 +92,22 @@ type Options struct {
 	// under a block cursor takes.
 	Transparent bool
 
-	// OnTitle, OnExit, OnBell and OnNotify run on a goroutine of the
-	// terminal when a program sets the title, when the program (or Conn)
-	// ends, when it rings the bell, and when it asks for a desktop
-	// notification (OSC 9, OSC 777). Calls to the terminal are safe in
-	// them.
+	// OnTitle, OnExit, OnBell, OnNotify, OnStatus and OnResume run on a
+	// goroutine of the terminal when a program sets the title, when the
+	// program (or Conn) ends, when it rings the bell, when it asks for a
+	// desktop notification (OSC 9, OSC 777), when it reports program status
+	// (OSC 7501), and when it reports a verified resume command (OSC 7577).
+	// Calls to the terminal are safe in them.
 	OnTitle  func(title string)
 	OnExit   func(code int)
 	OnBell   func()
 	OnNotify func(title, body string)
+	OnStatus func(status *ProgramStatus)
+	OnResume func(resume *ProgramResume)
+
+	// EnableResume injects a per-terminal OSC7577_TOKEN environment variable
+	// into local PTYs and accepts authenticated OSC 7577 resume reports.
+	EnableResume bool
 
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
@@ -192,6 +199,12 @@ type Terminal struct {
 	logMu   sync.Mutex
 	logFile io.WriteCloser
 	logPath string
+
+	osc           oscScanner
+	resumeToken   string
+	programStatus *ProgramStatus
+	programResume *ProgramResume
+	nowFn         func() time.Time
 }
 
 // gridSize is the size of the screen in cells and of a cell in pixels.
@@ -200,9 +213,13 @@ type gridSize struct{ cols, rows, cellW, cellH int }
 // events are what a program did while the reader wrote its output, for
 // the callbacks, which run once the lock is released.
 type events struct {
-	title  bool
-	bells  int
-	notify [][2]string
+	title         bool
+	bells         int
+	notify        [][2]string
+	statusChanged bool
+	status        *ProgramStatus
+	resumeChanged bool
+	resume        *ProgramResume
 }
 
 // New makes a terminal running opts.Command, or connected to opts.Conn.
@@ -273,7 +290,14 @@ func New(opts Options) (*Terminal, error) {
 	if dir == "" {
 		dir, _ = os.UserHomeDir()
 	}
-	t.launch = &pty.Options{Path: path, Args: args, Dir: dir, Env: environment(opts.Env)}
+	env := append([]string(nil), opts.Env...)
+	if opts.EnableResume {
+		if tok := generateOSC7577Token(); tok != "" {
+			t.resumeToken = tok
+			env = append(env, "OSC7577_TOKEN="+tok)
+		}
+	}
+	t.launch = &pty.Options{Path: path, Args: args, Dir: dir, Env: environment(env)}
 	if runtime.GOOS == "windows" {
 		// ConPTY keeps a screen of its own, which a resize pulling rows
 		// back from the scrollback would disagree with.
@@ -431,6 +455,7 @@ func (t *Terminal) write(p []byte) {
 	var ev events
 	var title string
 	if t.term != nil {
+		t.scanOSC(p)
 		t.term.Write(p)
 		ev, t.events = t.events, events{}
 		if ev.title {
@@ -440,6 +465,40 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Unlock()
 	t.fire(ev, title)
 	t.redraw()
+}
+
+func (t *Terminal) now() time.Time {
+	if t.nowFn != nil {
+		return t.nowFn()
+	}
+	return time.Now()
+}
+
+func (t *Terminal) scanOSC(p []byte) {
+	t.osc.feed(p, func(code int, payload string) {
+		switch code {
+		case 7501:
+			st, isQuery, ok := parseOSC7501(payload)
+			if !ok {
+				return
+			}
+			if isQuery {
+				t.in.push([]byte("\x1b]7501;ok\x1b\\"))
+				return
+			}
+			t.programStatus = st.Clone()
+			t.events.statusChanged = true
+			t.events.status = st.Clone()
+		case 7577:
+			res, ok := parseOSC7577(payload, t.resumeToken, t.now())
+			if !ok {
+				return
+			}
+			t.programResume = res.Clone()
+			t.events.resumeChanged = true
+			t.events.resume = res.Clone()
+		}
+	})
 }
 
 func (t *Terminal) fire(ev events, title string) {
@@ -456,6 +515,12 @@ func (t *Terminal) fire(ev events, title string) {
 		if o.OnNotify != nil {
 			o.OnNotify(n[0], n[1])
 		}
+	}
+	if ev.statusChanged && o.OnStatus != nil {
+		o.OnStatus(ev.status.Clone())
+	}
+	if ev.resumeChanged && o.OnResume != nil {
+		o.OnResume(ev.resume.Clone())
 	}
 }
 
@@ -513,6 +578,20 @@ func (t *Terminal) Title() string {
 		return ""
 	}
 	return t.term.Title()
+}
+
+// ProgramStatus returns the latest OSC 7501 status reported by the program, or nil.
+func (t *Terminal) ProgramStatus() *ProgramStatus {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.programStatus.Clone()
+}
+
+// ProgramResume returns the latest verified OSC 7577 resume record, or nil.
+func (t *Terminal) ProgramResume() *ProgramResume {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.programResume.Clone()
 }
 
 // Dir returns the working directory the shell reported (OSC 7, which the

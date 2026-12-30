@@ -174,27 +174,18 @@ func TestConnectionSidebarUnifiedTreeAndFilters(t *testing.T) {
 	if groupCount != 2 {
 		t.Fatalf("expected mixed group rendered once (label+text=2) in unified tree, got %d in %v", groupCount, texts)
 	}
-	recentIdx := slices.Index(texts, "最近")
-	treeIdx := slices.Index(texts, "连接")
-	if recentIdx < 0 || treeIdx <= recentIdx {
-		t.Fatalf("expected Recent above Connections section, got %v", texts)
+	if slices.Contains(texts, "最近") || slices.Contains(texts, "连接") {
+		t.Fatalf("sidebar should show unified tree directly without Recent/Connections headers, got %v", texts)
 	}
-	recentTexts := texts[recentIdx+1 : treeIdx]
-	remote := slices.Index(recentTexts, "Fixture server")
-	local := slices.Index(recentTexts, "Fixture folder")
-	if remote < 0 || local <= remote || slices.Contains(recentTexts, "Fixture group") {
-		t.Fatalf("expected Recent section in most-recent-first order without categories, got %q", recentTexts)
+	if _, ok := view.Find("最近连接"); !ok {
+		t.Fatalf("expected Recent connections button in top-right toolbar, got %v", texts)
 	}
-
-	// Collapsing Recent hides only recent rows.
-	click(t, view, "最近")
-	checkOrder("连接", "Fixture server", "Fixture folder", "Fixture group", "Nested server", "Nested folder", "Fixture empty group")
-	view.Key(0, ui.KeySpace)
+	checkOrder("Fixture server", "Fixture folder", "Fixture group", "Nested server", "Nested folder", "Fixture empty group")
 
 	// Filter pills: Remote vs Local vs All.
 	click(t, view, "远程")
-	if view.HasText("Fixture folder") || view.HasText("Nested folder") || view.HasText("Fixture empty group") || view.HasText("最近") {
-		t.Fatalf("Remote filter should hide local entries, empty groups, and Recent; got %v", view.Texts())
+	if view.HasText("Fixture folder") || view.HasText("Nested folder") || view.HasText("Fixture empty group") {
+		t.Fatalf("Remote filter should hide local entries and empty groups; got %v", view.Texts())
 	}
 	checkOrder("Fixture server", "Fixture group", "Nested server")
 
@@ -205,66 +196,48 @@ func TestConnectionSidebarUnifiedTreeAndFilters(t *testing.T) {
 	checkOrder("Fixture folder", "Fixture group", "Nested folder")
 
 	click(t, view, "全部")
-	if !view.HasText("Fixture empty group") || !view.HasText("最近") {
-		t.Fatal("All filter should restore full unified tree and Recent section")
-	}
-
-	// Collapsing Connections hides tree items; search overrides collapse and restores on clear.
-	click(t, view, "连接")
-	if view.HasText("Nested server") || view.HasText("Nested folder") {
-		t.Fatal("collapsing Connections should hide tree rows")
+	if !view.HasText("Fixture empty group") {
+		t.Fatal("All filter should restore full unified tree")
 	}
 
 	click(t, view, "搜索连接")
 	view.Type("Nested server")
 	checkOrder("Fixture group", "Nested server")
-	for _, label := range []string{"Nested folder", "最近"} {
-		if _, ok := view.Find(label); ok {
-			t.Fatalf("search kept unrelated sidebar item %q", label)
-		}
+	if _, ok := view.Find("Nested folder"); ok {
+		t.Fatal("search kept unrelated sidebar item \"Nested folder\"")
 	}
 	click(t, view, "清除搜索")
-	if view.HasText("Nested server") || view.HasText("Nested folder") {
-		t.Fatal("clearing search should restore the collapsed Connections state")
-	}
+	checkOrder("Fixture server", "Fixture folder", "Fixture group", "Nested server", "Nested folder", "Fixture empty group")
 }
 
-func TestRecentConnectionRequiresDoubleClick(t *testing.T) {
+func TestRecentEntriesToolbarOrderAndClear(t *testing.T) {
 	app := &localTerm{
 		update: func(func()) {},
 		tree: newTestTreeState(t, "",
 			store.Entry{ID: "remote", Kind: store.Host, Name: "Recent server", Host: "server.example"},
+			store.Entry{ID: "group", Kind: store.Category, Name: "Group"},
+			store.Entry{ID: "local", Kind: store.Local, Name: "Recent folder", Path: t.TempDir()},
 		),
-		settings:  settingsState{state: store.AppState{RecentConnections: []string{"remote"}}},
+		settings:  settingsState{state: store.AppState{RecentConnections: []string{"deleted", "remote", "group", "local"}}},
 		workspace: workspaceState{sidebar: 270},
 	}
-	app.tree.treeCollapsed = true // hide unified tree section so only the Recent row is shown
+
+	entries := app.recentEntries()
+	if len(entries) != 2 || entries[0].ID != "remote" || entries[1].ID != "local" {
+		t.Fatalf("expected most-recent-first entries without deleted/category items, got %+v", entries)
+	}
+
 	view := ui.NewTester(app.view, 900, 640)
-
-	rect, ok := view.Find("Recent server")
-	if !ok {
-		t.Fatal("recent connection row was not rendered")
+	if _, ok := view.Find("最近连接"); !ok {
+		t.Fatalf("expected Recent connections button in top-right toolbar, got %v", view.Texts())
 	}
-	x, y := rect.X+rect.W/2, rect.Y+rect.H/2
-
-	// Single click selects the entry without launching a session.
-	view.Press(x, y)
-	view.Release(x, y)
-	if len(app.workspace.tabs) != 0 {
-		t.Fatalf("single click on recent entry opened %d tabs, want 0", len(app.workspace.tabs))
-	}
-	if app.tree.selected != "remote" {
-		t.Fatalf("single click on recent entry selected %q, want %q", app.tree.selected, "remote")
+	if slices.Contains(view.Texts(), "最近") {
+		t.Fatalf("Recent section should not appear in left sidebar tree, got %v", view.Texts())
 	}
 
-	// Completing the double-click launches the session on release.
-	view.Press(x, y)
-	if len(app.workspace.tabs) != 0 {
-		t.Fatalf("second press before release opened %d tabs, want 0", len(app.workspace.tabs))
-	}
-	view.Release(x, y)
-	if len(app.workspace.tabs) != 1 || app.workspace.tabs[0].entryID != "remote" {
-		t.Fatalf("double click on recent entry opened %d tabs, want 1 for %q", len(app.workspace.tabs), "remote")
+	app.clearRecentConnections(nil)
+	if got := app.recentEntries(); len(got) != 0 {
+		t.Fatalf("expected clearRecentConnections to empty recent list, got %+v", got)
 	}
 }
 

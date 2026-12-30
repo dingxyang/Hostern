@@ -147,6 +147,7 @@ func (a *localTerm) windowToolbar(c *ui.Context) {
 			a.blockedAgentToolbarPill(c)
 		}
 		if a.workspace.windowW >= 520 {
+			a.recentToolbarButton(c)
 			paletteTip := a.tr("快速启动器 (⌘K)", "Command Palette (⌘K)")
 			pBtn := ui.ButtonBase(c.Key("toolbar-palette")).Height(24).PaddingX(7).Radius(5).Shrink(0).Center().
 				TabStop(false).Label(paletteTip).Tooltip(paletteTip).Background(ui.Transparent).
@@ -301,22 +302,12 @@ func (a *localTerm) connections(c *ui.Context) {
 				}
 				children := a.tree.children
 
-				if !filtering {
-					a.recentConnectionRows(c.Key("recent"))
-				}
 				if len(children[""]) == 0 {
 					ui.Text(c, a.tr("没有匹配的连接", "No matching connections")).TextColor(theme.TextMuted).Margin(8, 6)
 					return
 				}
-				treeTitle := a.tr("连接", "Connections")
-				showTree := true
-				if !filtering {
-					showTree = connectionSectionToggle(c.Key("connections-section"), treeTitle, &a.tree.treeCollapsed)
-				}
-				if showTree {
-					tree := ui.TreeBase(c.Key("unified-tree"))
-					tree.Root.Children(func() { a.treeItems(c, tree, children, "", &drop) })
-				}
+				tree := ui.TreeBase(c.Key("unified-tree"))
+				tree.Root.Children(func() { a.treeItems(c, tree, children, "", &drop) })
 			})
 			if !a.tree.savingEntries && a.tree.filter == "" && strings.TrimSpace(a.tree.search) == "" {
 				if source, ok := ui.Drop[connectionDrag](scroll); ok {
@@ -327,6 +318,7 @@ func (a *localTerm) connections(c *ui.Context) {
 				}
 			}
 		}
+		ui.Box(c).Height(1).FillWidth().Shrink(0).Background(theme.Border)
 		ui.Row(c).Height(44).Shrink(0).PaddingX(12).AlignItems(ui.Center).Gap(6).Children(func() {
 			iconButton(c, "⚙", a.tr("设置", "Settings")).Size(30, 30).OnClick(a.openSettings)
 			a.herdrStatusButton(c, false)
@@ -365,35 +357,7 @@ func (a *localTerm) connections(c *ui.Context) {
 	})
 }
 
-const (
-	connectionSectionFontSize = 12.5
-	connectionItemIndent      = 18
-)
-
-func connectionSectionTitle(c *ui.Context, title string) {
-	ui.Text(c, title).FontSize(interfaceTextSize(c, connectionSectionFontSize)).
-		TextColor(c.Theme().TextMuted).Margin(6, 6, 2)
-}
-
-func connectionSectionToggle(c *ui.Context, title string, collapsed *bool) bool {
-	theme := c.Theme()
-	fontSize := interfaceTextSize(c, connectionSectionFontSize)
-	button := ui.ButtonBase(c).FillWidth().Height(max(24, fontSize+8)).Shrink(0).Margin(4, 0, 0).
-		PaddingX(6).Gap(4).Justify(ui.Start).AlignItems(ui.Center).
-		Radius(5).Background(ui.Transparent).Role(ui.RoleDisclosure).Label(title)
-	if button.Clicked() {
-		*collapsed = !*collapsed
-	}
-	button.Expanded(!*collapsed)
-	if button.Hovered() {
-		button.Background(theme.SurfaceHover)
-	}
-	button.Children(func() {
-		connectionChevron(c, !*collapsed)
-		ui.Text(c, title).FontSize(fontSize).TextColor(theme.TextMuted)
-	})
-	return !*collapsed
-}
+const connectionItemIndent = 18
 
 func connectionChevron(c *ui.Context, open bool) ui.Element {
 	color := c.Theme().TextMuted
@@ -409,90 +373,45 @@ func connectionChevron(c *ui.Context, open bool) ui.Element {
 	})
 }
 
-func (a *localTerm) recentConnectionRows(c *ui.Context) {
-	entries := a.recentEntries()
-	if len(entries) == 0 {
-		return
-	}
-	title := a.tr("最近", "Recent")
-	if !connectionSectionToggle(c.Key(title), title, &a.tree.recentCollapsed) {
-		return
-	}
+func (a *localTerm) recentToolbarButton(c *ui.Context) {
 	theme := c.Theme()
-	nameSize := interfaceTextSize(c, 12)
-	for _, entry := range entries {
-		e := entry
-		key := c.Key(e.ID)
-		target := e.Path
-		if e.Kind == store.Host {
-			target = e.Host
-		}
-		tip := e.Name
-		if target != "" {
-			tip += " · " + target
-		}
-		btn := ui.ButtonBase(key).FillWidth().Height(max(26, nameSize+8)).
-			Padding(0, 8, 0, connectionItemIndent).Gap(6).Justify(ui.Start).AlignItems(ui.Center).
-			Radius(5).Background(ui.Transparent).Label(e.Name).Tooltip(tip)
-		if btn.Shortcut(0, ui.KeyEnter) {
-			a.launch(e)
-		}
-		pressKey := "recent:" + e.ID
-		if btn.DoubleClicked() {
-			a.tree.doublePress = pressKey
-		}
-		clicked := btn.Clicked()
-		if a.tree.doublePress == pressKey && (clicked || !btn.Pressed()) {
-			a.tree.doublePress = ""
-			if clicked {
-				a.launch(e)
+	tip := a.tr("最近连接", "Recent connections")
+	btn := ui.ButtonBase(c.Key("toolbar-recent")).Size(26, 24).Radius(5).Shrink(0).Center().
+		TabStop(false).Label(tip).Tooltip(tip).Background(ui.Transparent).
+		Menu(func(m *ui.Menu) {
+			entries := a.recentEntries()
+			if len(entries) == 0 {
+				m.Item(a.tr("暂无最近连接", "No recent connections")).Disabled(true)
+				return
 			}
-		}
-		if clicked {
-			a.selectConnection(c, e.ID)
-		}
-		selected := e.ID == a.tree.selected
-		btn.Selected(selected)
-		if selected {
-			btn.Background(theme.Selection).TextColor(theme.Text)
-		} else if btn.Hovered() {
-			btn.Background(theme.SurfaceHover)
-		}
-		btn.ContextMenu(func(m *ui.Menu) {
-			if m.Item(a.tr("打开终端", "Open terminal")).Chosen() {
-				a.launch(e)
-			}
-			if e.Kind == store.Host && m.Item(a.tr("打开 SFTP", "Open SFTP")).Chosen() {
-				a.launchSFTP(e)
-			}
-			if e.Kind == store.Local {
-				a.directoryAgentMenu(c, m, e)
+			for _, entry := range entries {
+				e := entry
+				label := e.Name
+				if e.Kind == store.Host && e.Host != "" && e.Host != e.Name {
+					label += " · " + e.Host
+				}
+				if m.Item(label).Chosen() {
+					a.launch(e)
+				}
 			}
 			m.Separator()
-			if m.Item(a.tr("编辑", "Edit")).Chosen() {
-				a.editEntry(e.ID)
-			}
-			if m.Item(a.tr("从最近记录移除", "Remove from Recent")).Chosen() {
-				a.removeRecentConnection(c, e.ID)
+			if m.Item(a.tr("清空最近记录", "Clear Recent")).Chosen() {
+				a.clearRecentConnections(c)
 			}
 		})
-		btn.Children(func() {
-			iconColor := theme.TextMuted
-			if selected {
-				iconColor = theme.Text
-			}
-			connectionIcon(key, e.Kind, iconColor)
-			ui.Text(key, e.Name).SingleLine().MinWidth(0).FontSize(nameSize)
-			if e.Kind == store.Host && e.Host != "" && e.Host != e.Name {
-				ui.Text(key, e.Host).SingleLine().Shrink(1).MinWidth(0).
-					FontSize(interfaceTextSize(c, 10.5)).TextColor(theme.TextMuted)
-			}
-			if a.entryActiveSessionCount(e.ID) > 0 {
-				ui.Spacer(key)
-				ui.Box(key).Size(5, 5).Radius(2.5).Shrink(0).Background(theme.Success).Role(ui.RoleNone)
-			}
-		})
+	if btn.Hovered() {
+		btn.Background(theme.SurfaceHover)
 	}
+	btn.Children(func() {
+		color := theme.TextMuted
+		ui.Box(c).Size(14, 14).Draw(func(p *ui.Painter, r ui.Rect) {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			var clock ui.Path
+			clock.Circle(cx, cy, 5.2).
+				MoveTo(cx, cy-3.1).LineTo(cx, cy+0.2).LineTo(cx+2.4, cy+1.6)
+			p.StrokePath(&clock, 1.25, color)
+		})
+	})
 }
 
 func buildConnectionChildren(entries []store.Entry) map[string][]store.Entry {
@@ -974,10 +893,16 @@ func (a *localTerm) tabHeader(c *ui.Context, s *session) {
 			if active {
 				label.Bold()
 			}
-			if status := a.tabHerdrStatus(s); status != nil {
+			if status := a.tabStatus(s); status != nil {
 				label, color := a.herdrStatusLabel(status)
-				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(color).Tooltip(label)
-				tab.Tooltip(tooltip + " · " + label)
+				detail := label
+				if status.Title != "" {
+					detail += ": " + status.Title
+				} else if status.Msg != "" {
+					detail += ": " + status.Msg
+				}
+				ui.Box(c).Size(6, 6).Radius(3).Shrink(0).Background(color).Tooltip(detail)
+				tab.Tooltip(tooltip + " · " + detail)
 			} else if !active && (s.hasNotification || s.hasBell) {
 				dotColor := theme.Focus
 				if s.hasNotification {

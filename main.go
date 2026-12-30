@@ -94,8 +94,6 @@ type treeState struct {
 	filter               store.EntryKind
 	selected             string
 	expanded             map[string]*bool
-	treeCollapsed        bool
-	recentCollapsed      bool
 	doublePress          string
 	projectIcons         map[string]*ui.Bitmap
 	projectIconDataCache map[string]string
@@ -804,6 +802,34 @@ func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNod
 		OnNotify: func(title, body string) {
 			a.notifyTerminalEvent(s, title, body, false)
 		},
+		OnStatus: func(st *terminal.ProgramStatus) {
+			apply := func() {
+				var prevState string
+				if node != nil {
+					if node.oscStatus != nil {
+						prevState = node.oscStatus.State
+					}
+					node.oscStatus = st.Clone()
+				}
+				if st == nil || st.State == prevState {
+					return
+				}
+				if st.State == "blocked" || st.State == "done" || st.State == "error" {
+					hs := oscToHerdrStatus(st)
+					label, _ := a.herdrStatusLabel(hs)
+					body := st.Msg
+					if body == "" {
+						body = st.Title
+					}
+					a.notifyTerminalEvent(s, s.name+" · "+label, body, false)
+				}
+			}
+			if a.update != nil {
+				a.update(apply)
+			} else {
+				apply()
+			}
+		},
 		OpenLink: func(link string) bool {
 			cwd := e.Path
 			if termRef != nil {
@@ -849,8 +875,18 @@ func (a *localTerm) newTerminalFromConn(e store.Entry, s *session, node *paneNod
 				return a.previewSSHPaste(s, node, termRef, e, text)
 			}
 		} else {
-			options.StartupCommand = e.StartupCommand
+			options.EnableResume = true
 			options.Env = localProxyEnv(e)
+			if node != nil && len(node.resumeArgv) > 0 {
+				options.Command = append([]string(nil), node.resumeArgv...)
+				if node.resumeCWD != "" && store.CheckDirectory(node.resumeCWD) == nil {
+					options.Dir = node.resumeCWD
+				}
+				node.resumeArgv = nil
+				node.resumeCWD = ""
+			} else {
+				options.StartupCommand = e.StartupCommand
+			}
 		}
 	}
 	var err error
@@ -954,6 +990,10 @@ func (s *session) close() {
 	}
 	if s.rootPane != nil {
 		for _, leaf := range s.rootPane.leaves() {
+			if leaf.dropUpload != nil {
+				leaf.dropUpload.cancelUpload()
+				leaf.dropUpload = nil
+			}
 			if leaf.files != nil {
 				leaf.files.close()
 			}
