@@ -781,6 +781,9 @@ func (a *localTerm) renderPaneNode(c *ui.Context, s *session, node *paneNode) {
 			s.setActivePane(node)
 			a.terminalMenu(c, m, s, selection)
 		}).Grow(1).MinHeight(0).Bind(&node.view)
+		if node.term == nil || s.rootPane == nil || !s.rootPane.contains(node) {
+			return
+		}
 		if dropped := box.DroppedFiles(); len(dropped) > 0 {
 			a.handleTerminalFileDrop(s, node, dropped)
 		} else if dropped := view.DroppedFiles(); len(dropped) > 0 {

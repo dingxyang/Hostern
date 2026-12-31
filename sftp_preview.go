@@ -351,12 +351,16 @@ func (a *localTerm) openRemoteFileInLocalEditor(f *fileSession, remotePath strin
 			}
 			f.liveEditDirs = append(f.liveEditDirs, tmpDir)
 			f.status = fmt.Sprintf(a.tr("正在监听本地编辑保存：%s", "Watching local edits: %s"), fileName)
-			a.watchLiveEditedFile(f, localPath, remotePath, fileName, perm, lastMod, lastHash)
+			a.watchLiveEditedFile(f, client, localPath, remotePath, fileName, perm, lastMod, lastHash)
 		}
 	})
 }
 
-func (a *localTerm) watchLiveEditedFile(f *fileSession, localPath, remotePath, fileName string, perm os.FileMode, initialMod time.Time, initialHash [32]byte) {
+func (a *localTerm) watchLiveEditedFile(f *fileSession, client *sftp.Client, localPath, remotePath, fileName string, perm os.FileMode, initialMod time.Time, initialHash [32]byte) {
+	if client == nil {
+		return
+	}
+	targetDir := path.Dir(remotePath)
 	go func() {
 		ticker := time.NewTicker(400 * time.Millisecond)
 		defer ticker.Stop()
@@ -383,10 +387,6 @@ func (a *localTerm) watchLiveEditedFile(f *fileSession, localPath, remotePath, f
 				if nextHash == lastHash {
 					continue
 				}
-				client := f.client
-				if client == nil {
-					return
-				}
 				syncErr := writeRemoteFileAtomic(client, remotePath, updated, perm)
 				if syncErr == nil {
 					lastHash = nextHash
@@ -394,9 +394,9 @@ func (a *localTerm) watchLiveEditedFile(f *fileSession, localPath, remotePath, f
 				var remoteDir string
 				var remoteItems []os.FileInfo
 				var dirErr error
-				if syncErr == nil && f.ctx.Err() == nil && f.remote.Dir == path.Dir(remotePath) {
-					loc := f.location(&f.remote)
-					remoteDir, remoteItems, dirErr = loc.ReadDir(f.remote.Dir)
+				if syncErr == nil && f.ctx.Err() == nil {
+					loc := sftpfs.Location{Client: client}
+					remoteDir, remoteItems, dirErr = loc.ReadDir(targetDir)
 				}
 				publish := func() {
 					if f.ctx.Err() != nil {

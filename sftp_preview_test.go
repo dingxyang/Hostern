@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"image"
 	"image/color"
@@ -159,4 +160,46 @@ func TestRemoteFilePreviewBoundsAndStaleResults(t *testing.T) {
 	if tab.preview != nil || app.workspace.active != source {
 		t.Fatal("a completed read restored a closed preview")
 	}
+}
+
+func TestWatchLiveEditedFileSafeOnDisconnectAndDirChange(t *testing.T) {
+	_, remoteDir, files := newTestSFTPSession(t)
+	remotePath := filepath.Join(remoteDir, "live.txt")
+	initial := []byte("v1")
+	if err := os.WriteFile(remotePath, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localPath := filepath.Join(t.TempDir(), "live.txt")
+	if err := os.WriteFile(localPath, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishCh := make(chan func(), 4)
+	app := &localTerm{
+		update: func(fn func()) { publishCh <- fn },
+	}
+	app.watchLiveEditedFile(files, files.client, localPath, remotePath, "live.txt", 0o600, st.ModTime(), sha256.Sum256(initial))
+
+	// Mutate UI-owned fields concurrently with the watcher goroutine (race detector will flag unsynchronized reads).
+	files.client = nil
+	files.remote.Dir = filepath.Join(remoteDir, "other")
+
+	// Trigger a local edit so the watcher performs atomic upload + ReadDir using its captured client.
+	if err := os.WriteFile(localPath, []byte("v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case apply := <-publishCh:
+		apply()
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live edit watcher sync")
+	}
+	got, err := os.ReadFile(remotePath)
+	if err != nil || string(got) != "v2" {
+		t.Fatalf("remote file after live edit = %q, err=%v", got, err)
+	}
+	files.close()
 }

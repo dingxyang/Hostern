@@ -371,3 +371,237 @@ func TestSFTPBreadcrumbsHistoryMultiSelectDragAndBatchConflicts(t *testing.T) {
 		t.Fatalf("non-empty local folder 'sub' should be recursively deleted, err=%v", err)
 	}
 }
+
+func TestCloseSplitPaneViaContextMenuAndShortcut(t *testing.T) {
+	newSplitApp := func() (*localTerm, *session, *paneNode, *paneNode, *ui.Tester) {
+		conn1, peer1 := net.Pipe()
+		conn2, peer2 := net.Pipe()
+		t.Cleanup(func() {
+			_ = conn1.Close()
+			_ = peer1.Close()
+			_ = conn2.Close()
+			_ = peer2.Close()
+		})
+		term1, err := terminal.New(terminal.Options{Conn: conn1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		term2, err := terminal.New(terminal.Options{Conn: conn2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = term1.Close()
+			_ = term2.Close()
+		})
+		left := newLeafPane(store.Entry{Kind: store.Local, Name: "Left"}, term1)
+		right := newLeafPane(store.Entry{Kind: store.Local, Name: "Right"}, term2)
+		tab := &session{
+			name:       "SplitSession",
+			rootPane:   &paneNode{id: "root", axis: splitHorizontal, size: 380, first: left, second: right},
+			activePane: right,
+			term:       term2,
+		}
+		app := &localTerm{
+			workspace: workspaceState{tabs: []*session{tab}, active: tab, sidebarHidden: true},
+		}
+		view := ui.NewTester(app.view, 800, 520)
+		view.Frame()
+		return app, tab, left, right, view
+	}
+
+	t.Run("contextMenuCloseActivePane", func(t *testing.T) {
+		app, tab, left, right, view := newSplitApp()
+		view.RightClickAt(right.lastBounds.X+right.lastBounds.W/2, right.lastBounds.Y+right.lastBounds.H/2)
+		if err := view.ChooseMenuItem("关闭当前分屏"); err != nil {
+			t.Fatalf("choose close active pane: %v", err)
+		}
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || app.workspace.active != tab {
+			t.Fatalf("tab should remain open after closing one split pane: tabs=%d active=%v", len(app.workspace.tabs), app.workspace.active)
+		}
+		if tab.paneCount() != 1 || tab.rootPane != left || tab.activePane != left {
+			t.Fatalf("expected left pane to remain active: count=%d root=%v active=%v", tab.paneCount(), tab.rootPane, tab.activePane)
+		}
+		if tab.activeTerm() != left.term || left.term == nil {
+			t.Fatalf("expected left terminal to remain active")
+		}
+	})
+
+	t.Run("contextMenuCloseLeftPane", func(t *testing.T) {
+		app, tab, left, right, view := newSplitApp()
+		view.RightClickAt(left.lastBounds.X+left.lastBounds.W/2, left.lastBounds.Y+left.lastBounds.H/2)
+		if err := view.ChooseMenuItem("关闭当前分屏"); err != nil {
+			t.Fatalf("choose close active pane on left: %v", err)
+		}
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || app.workspace.active != tab {
+			t.Fatalf("tab should remain open after closing left split pane: tabs=%d active=%v", len(app.workspace.tabs), app.workspace.active)
+		}
+		if tab.paneCount() != 1 || tab.rootPane != right || tab.activePane != right {
+			t.Fatalf("expected right pane to remain active: count=%d root=%v active=%v", tab.paneCount(), tab.rootPane, tab.activePane)
+		}
+		if tab.activeTerm() != right.term || right.term == nil {
+			t.Fatalf("expected right terminal to remain active")
+		}
+	})
+
+	t.Run("contextMenuCloseZoomedPane", func(t *testing.T) {
+		app, tab, left, right, view := newSplitApp()
+		tab.zoomedPane = right
+		view.Frame()
+		view.Frame()
+		view.RightClickAt(right.lastBounds.X+right.lastBounds.W/2, right.lastBounds.Y+right.lastBounds.H/2)
+		if err := view.ChooseMenuItem("关闭当前分屏"); err != nil {
+			t.Fatalf("choose close active pane while zoomed: %v", err)
+		}
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || app.workspace.active != tab {
+			t.Fatalf("tab should remain open after closing zoomed pane: tabs=%d", len(app.workspace.tabs))
+		}
+		if tab.zoomedPane != nil || tab.paneCount() != 1 || tab.rootPane != left || tab.activePane != left {
+			t.Fatalf("expected unzoomed left pane to remain active: zoomed=%v count=%d root=%v active=%v", tab.zoomedPane, tab.paneCount(), tab.rootPane, tab.activePane)
+		}
+	})
+
+	t.Run("shortcutCloseActivePane", func(t *testing.T) {
+		app, tab, left, _, view := newSplitApp()
+		view.Key(ui.Super, ui.KeyW)
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || app.workspace.active != tab {
+			t.Fatalf("tab should remain open after Cmd+W on split pane: tabs=%d", len(app.workspace.tabs))
+		}
+		if tab.paneCount() != 1 || tab.rootPane != left || tab.activePane != left {
+			t.Fatalf("expected left pane to remain active after Cmd+W: count=%d root=%v active=%v", tab.paneCount(), tab.rootPane, tab.activePane)
+		}
+	})
+}
+
+func TestCloseSFTPSplitPaneViaContextMenuAndButton(t *testing.T) {
+	newTermAndSFTP := func() (*localTerm, *session, *paneNode, *paneNode, *ui.Tester) {
+		conn, peer := net.Pipe()
+		t.Cleanup(func() {
+			_ = conn.Close()
+			_ = peer.Close()
+		})
+		term, err := terminal.New(terminal.Options{Conn: conn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = term.Close() })
+		_, remoteDir, files := newTestSFTPSession(t)
+		if err := os.WriteFile(filepath.Join(remoteDir, "demo.txt"), []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		items, err := os.ReadDir(remoteDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		infos := make([]os.FileInfo, 0, len(items))
+		for _, it := range items {
+			info, err := it.Info()
+			if err == nil {
+				infos = append(infos, info)
+			}
+		}
+		files.remote.Show(remoteDir, infos)
+		files.localCollapsed = true
+
+		left := newLeafPane(store.Entry{Kind: store.Host, Name: "SSH"}, term)
+		right := newFileLeafPane(store.Entry{Kind: store.Host, Name: "SSH"}, files)
+		tab := &session{
+			kind:       store.Host,
+			name:       "SSHWithSFTP",
+			rootPane:   &paneNode{id: "root", axis: splitHorizontal, size: 400, first: left, second: right},
+			activePane: right,
+		}
+		app := &localTerm{
+			workspace: workspaceState{tabs: []*session{tab}, active: tab, sidebarHidden: true},
+		}
+		view := ui.NewTester(app.view, 900, 560)
+		view.Frame()
+		view.Frame()
+		return app, tab, left, right, view
+	}
+
+	t.Run("closeViaHeaderButton", func(t *testing.T) {
+		app, tab, left, _, view := newTermAndSFTP()
+		click(t, view, "关闭当前分屏")
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || tab.paneCount() != 1 || tab.rootPane != left || tab.activePane != left {
+			t.Fatalf("closing SFTP split via header button failed: tabs=%d count=%d active=%v", len(app.workspace.tabs), tab.paneCount(), tab.activePane)
+		}
+	})
+
+	t.Run("closeViaFileRowContextMenu", func(t *testing.T) {
+		app, tab, left, _, view := newTermAndSFTP()
+		if err := view.RightClick("demo.txt"); err != nil {
+			t.Fatalf("right click SFTP file row: %v", err)
+		}
+		if err := view.ChooseMenuItem("关闭当前分屏"); err != nil {
+			t.Fatalf("choose close active pane in SFTP file menu: %v", err)
+		}
+		view.Frame()
+		if len(app.workspace.tabs) != 1 || tab.paneCount() != 1 || tab.rootPane != left || tab.activePane != left {
+			t.Fatalf("closing SFTP split via file context menu failed: tabs=%d count=%d active=%v", len(app.workspace.tabs), tab.paneCount(), tab.activePane)
+		}
+	})
+}
+
+func TestCloseSessionsIdempotentPreservesSavedWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	workDir := t.TempDir()
+	leaf := newLeafPane(store.Entry{Kind: store.Local, Name: "Dev", Path: workDir}, nil)
+	tab := &session{
+		kind:        store.Local,
+		name:        "Dev",
+		launchEntry: store.Entry{Kind: store.Local, Name: "Dev", Path: workDir},
+		rootPane:    leaf,
+		activePane:  leaf,
+	}
+	app := &localTerm{
+		workspace: workspaceState{tabs: []*session{tab}, active: tab},
+		settings: settingsState{
+			statePath: statePath,
+			prefs:     store.Preferences{RestoreWorkspace: true},
+		},
+	}
+
+	// Simulate win.OnClosed followed by App.OnQuit calling closeSessions twice.
+	app.closeSessions()
+	app.closeSessions()
+
+	loaded, _, err := store.LoadAppState(statePath, "")
+	if err != nil {
+		t.Fatalf("LoadAppState: %v", err)
+	}
+	if len(loaded.SavedSession) != 1 || loaded.SavedSession[0].Name != "Dev" {
+		t.Fatalf("expected SavedSession preserved across repeated closeSessions, got %+v", loaded.SavedSession)
+	}
+}
+
+func TestTerminalCloseStopsLogging(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "session.log")
+	if err := term.StartLogging(logPath); err != nil {
+		t.Fatalf("StartLogging: %v", err)
+	}
+	term.Feed([]byte("hello log"))
+	if err := term.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := term.LogPath(); got != "" {
+		t.Fatalf("LogPath after Close = %q, want empty", got)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil || string(data) != "hello log" {
+		t.Fatalf("log file contents = %q, err=%v", data, err)
+	}
+}

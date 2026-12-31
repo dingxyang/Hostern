@@ -858,6 +858,7 @@ func (t *Terminal) Close() error {
 		}()
 	}
 	t.in.close()
+	_ = t.StopLogging()
 	// The reader may be writing to the emulator, and a frame drawing it:
 	// free it under the locks.
 	t.mu.Lock()

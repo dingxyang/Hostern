@@ -189,8 +189,14 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, node *paneNode, f *file
 	showPerm := panelW <= 0 || panelW >= 420
 	showGoBtn := panelW <= 0 || panelW >= 260
 	showOpenSSH := panelW <= 0 || node == nil || panelW >= 250
+	paneClosed := func() bool {
+		return node != nil && (node.files == nil || s == nil || s.rootPane == nil || !s.rootPane.contains(node))
+	}
 	if p.Dir != "" {
 		panel.ContextMenu(func(m *ui.Menu) { a.fileContextMenu(c, m, s, node, f, p, nil) })
+		if paneClosed() {
+			return
+		}
 	}
 	if isRemote && f.client != nil && f.remote.Dir != "" {
 		if dropped := panel.DroppedFiles(); len(dropped) > 0 {
@@ -364,6 +370,9 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, node *paneNode, f *file
 				})
 			}
 		})
+		if paneClosed() {
+			return
+		}
 		if isRemote && f.client == nil {
 			a.sftpConnectionView(c, node, f, authTerm, isActivePane)
 			return
@@ -501,6 +510,9 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, node *paneNode, f *file
 			ui.Text(c, emptyMsg).TextColor(theme.TextMuted).Margin(12, 12)
 		}
 		ui.List(c, &p.list, len(visible), func(i int) {
+			if paneClosed() {
+				return
+			}
 			item := visible[i]
 			name := item.Name()
 			key := c.Key(name)
@@ -522,6 +534,9 @@ func (a *localTerm) filePanel(c *ui.Context, s *session, node *paneNode, f *file
 						p.SelectOnly(name)
 					}
 				})
+			if paneClosed() {
+				return
+			}
 			if !f.localOnly && (item.Mode().IsRegular() || item.IsDir()) {
 				row.Drag(sftpDragPayload{session: f, fromRemote: isRemote, anchorName: name})
 			}

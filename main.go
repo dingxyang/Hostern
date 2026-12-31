@@ -180,6 +180,7 @@ type workspaceState struct {
 	consoleTheme                    *terminal.Theme
 	windowFocused                   bool
 	windowClosing                   bool
+	sessionsClosed                  bool
 	broadcastPanes                  map[*paneNode]bool
 }
 
@@ -958,6 +959,10 @@ func (a *localTerm) scheduleMaintenance() {
 	})
 }
 func (a *localTerm) closeSessions() {
+	if a.workspace.sessionsClosed {
+		return
+	}
+	a.workspace.sessionsClosed = true
 	a.saveGeneralWorkspaceNow()
 	if a.workspace.maintenance != nil {
 		a.workspace.maintenance.Stop()
